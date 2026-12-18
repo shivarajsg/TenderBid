@@ -31,6 +31,8 @@ import {
   Package,
   Calendar,
   Eye,
+  MapPin,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 interface GemCrawlMetadata {
@@ -48,13 +50,24 @@ interface GemCrawlMetadata {
   last_retrieved_at?: string;
 }
 
+const INDIA_STATES = [
+  'Karnataka', 'Maharashtra', 'Tamil Nadu', 'Delhi', 'Gujarat', 'Uttar Pradesh',
+  'Rajasthan', 'West Bengal', 'Kerala', 'Odisha', 'Madhya Pradesh', 'Haryana',
+  'Punjab', 'Telangana', 'Andhra Pradesh', 'Bihar', 'Chhattisgarh', 'Jharkhand',
+  'Assam', 'Uttarakhand', 'Himachal Pradesh', 'Goa', 'Jammu and Kashmir', 'Ladakh',
+];
+
 const getAllBidsPortalUrl = (sourcePortal?: string | null, fallbackUrl?: string | null) => {
   const p = (sourcePortal || '').toUpperCase();
   if (p === 'GEM') return 'https://bidplus.gem.gov.in/all-bids';
-  if (p === 'CPPP') return 'https://eprocure.gov.in/eprocure/app';
-  if (p === 'OPEN_GOV') return 'https://data.gov.in';
-  if (p === 'TENDERKART') return 'https://tenderkart.in';
-  return 'https://bidplus.gem.gov.in/all-bids';
+  if (p === 'KPPP') return fallbackUrl || 'https://kppp.karnataka.gov.in/#/portal/searchTender/live';
+  if (p === 'CPPP') return fallbackUrl || 'https://eprocure.gov.in/eprocure/app';
+  if (p === 'GEPNIC') return fallbackUrl || 'https://gepnic.gov.in/';
+  if (p === 'IREPS') return fallbackUrl || 'https://www.ireps.gov.in/';
+  if (p === 'OPEN_GOV') return fallbackUrl || 'https://data.gov.in';
+  if (p === 'TENDERKART') return fallbackUrl || 'https://tenderkart.in';
+  if (p === 'TENDER_IMPULSE') return fallbackUrl || 'https://tenderimpulse.co.in/';
+  return fallbackUrl || 'https://bidplus.gem.gov.in/all-bids';
 };
 
 export const TendersListPage: React.FC = () => {
@@ -101,6 +114,13 @@ const [downloadingLocalTenderId, setDownloadingLocalTenderId] = useState<string 
   const [search, setSearch] = useState('');
   const [sector, setSector] = useState('');
   const [selectedPortal, setSelectedPortal] = useState<string>('ALL');
+  const [selectedState, setSelectedState] = useState<string>('');
+  const [selectedStatus, setSelectedStatus] = useState<string>('');
+  const [minBudget, setMinBudget] = useState<string>('');
+  const [maxBudget, setMaxBudget] = useState<string>('');
+  const [msmeOnly, setMsmeOnly] = useState<boolean>(false);
+  const [sortBy, setSortBy] = useState<string>('deadline_asc');
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(false);
   const [activeOnly, setActiveOnly] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
@@ -119,18 +139,32 @@ const [downloadingLocalTenderId, setDownloadingLocalTenderId] = useState<string 
     searchQuery = search,
     sectorFilter = sector,
     portalFilter = selectedPortal,
-    onlyActive = activeOnly
+    onlyActive = activeOnly,
+    stateFilter = selectedState,
+    statusFilter = selectedStatus,
+    minB = minBudget,
+    maxB = maxBudget,
+    onlyMsme = msmeOnly,
+    sortOrder = sortBy
   ) => {
     setLoading(true);
     setError(null);
     try {
+      const parsedMin = minB !== '' && !Number.isNaN(Number(minB)) ? Number(minB) : undefined;
+      const parsedMax = maxB !== '' && !Number.isNaN(Number(maxB)) ? Number(maxB) : undefined;
       const data = await tendersApi.listTenders({
         page: targetPage,
         limit: limitSize,
         search: searchQuery || undefined,
         sector: sectorFilter || undefined,
         source_portal: portalFilter !== 'ALL' ? portalFilter : undefined,
-        active_only: onlyActive,
+        active_only: statusFilter === 'CLOSED' || statusFilter === 'AWARDED' ? false : onlyActive,
+        state: stateFilter || undefined,
+        tender_status: statusFilter || undefined,
+        min_budget: parsedMin,
+        max_budget: parsedMax,
+        msme_only: onlyMsme ? true : undefined,
+        sort_by: sortOrder || undefined,
       });
       setTenders(data.items);
       setTotal(data.total);
@@ -147,8 +181,8 @@ const [downloadingLocalTenderId, setDownloadingLocalTenderId] = useState<string 
 
   useEffect(() => {
     setPage(1);
-    fetchTenders(1, pageSize, search, sector, selectedPortal, activeOnly);
-  }, [selectedPortal, activeOnly]);
+    fetchTenders(1, pageSize, search, sector, selectedPortal, activeOnly, selectedState, selectedStatus, minBudget, maxBudget, msmeOnly, sortBy);
+  }, [selectedPortal, activeOnly, selectedState, selectedStatus, msmeOnly, sortBy]);
 
   const handleToggleActiveOnly = (val: boolean) => {
     setActiveOnly(val);
@@ -323,6 +357,50 @@ const [downloadingLocalTenderId, setDownloadingLocalTenderId] = useState<string 
         </span>
       );
     }
+    if (p === 'KPPP') {
+      return (
+        <span
+          data-testid="badge-kppp"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-800 bg-teal-50 px-2.5 py-1 rounded-md border border-teal-200"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-teal-500 animate-pulse" />
+          KPPP Karnataka
+        </span>
+      );
+    }
+    if (p === 'GEPNIC') {
+      return (
+        <span
+          data-testid="badge-gepnic"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-800 bg-sky-50 px-2.5 py-1 rounded-md border border-sky-200"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-sky-500" />
+          GePNIC Network
+        </span>
+      );
+    }
+    if (p === 'IREPS') {
+      return (
+        <span
+          data-testid="badge-ireps"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-orange-800 bg-orange-50 px-2.5 py-1 rounded-md border border-orange-200"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-orange-500" />
+          IREPS Railways
+        </span>
+      );
+    }
+    if (p === 'TENDER_IMPULSE') {
+      return (
+        <span
+          data-testid="badge-tenderimpulse"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-800 bg-violet-50 px-2.5 py-1 rounded-md border border-violet-200"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-violet-500" />
+          Tender Impulse
+        </span>
+      );
+    }
     if (p === 'APIFY') {
       return (
         <span
@@ -399,10 +477,14 @@ const [downloadingLocalTenderId, setDownloadingLocalTenderId] = useState<string 
             {[
               { id: 'ALL', label: 'All Sources' },
               { id: 'GEM', label: 'GeM Portal' },
+              { id: 'KPPP', label: 'KPPP Karnataka' },
               { id: 'CPPP', label: 'CPPP e-Procure' },
+              { id: 'GEPNIC', label: 'GePNIC States' },
+              { id: 'IREPS', label: 'IREPS Railways' },
               { id: 'OPEN_GOV', label: 'Open Gov PSU' },
-              { id: 'TENDERKART', label: 'TenderKart Feed' },
-              { id: 'APIFY', label: 'Apify Actor Feed' },
+              { id: 'TENDERKART', label: 'TenderKart' },
+              { id: 'TENDER_IMPULSE', label: 'Tender Impulse' },
+              { id: 'APIFY', label: 'Apify Feed' },
               { id: 'MANUAL', label: 'Direct Notices' },
             ].map((tab) => {
               const isActive = selectedPortal === tab.id;
@@ -558,10 +640,89 @@ const [downloadingLocalTenderId, setDownloadingLocalTenderId] = useState<string 
               onChange={(e) => setSector(e.target.value)}
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setShowAdvancedFilters((prev) => !prev)}
+            className={`px-2.5 h-9 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${showAdvancedFilters || selectedState || selectedStatus || minBudget || maxBudget || msmeOnly ? 'bg-blue-50 border-blue-200 text-blue-700' : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'}`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            Filters
+          </button>
           <Button type="submit" size="sm" icon={<Search className="w-3.5 h-3.5" />} className="w-full sm:w-auto h-9">
             Search
           </Button>
         </form>
+
+        {(showAdvancedFilters || selectedState || selectedStatus || minBudget || maxBudget || msmeOnly) && (
+          <div className="bg-white px-3 py-2.5 rounded-xl border border-slate-200 shadow-2xs grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+            <select
+              value={selectedState}
+              onChange={(e) => setSelectedState(e.target.value)}
+              aria-label="Filter by Indian State or UT"
+              className="h-8 px-2 rounded-lg border border-slate-200 bg-white text-slate-700"
+            >
+              <option value="">All India (States/UTs)</option>
+              {INDIA_STATES.map((st) => (
+                <option key={st} value={st}>{st}</option>
+              ))}
+            </select>
+
+            <select
+              value={selectedStatus}
+              onChange={(e) => setSelectedStatus(e.target.value)}
+              aria-label="Filter by Tender Status"
+              className="h-8 px-2 rounded-lg border border-slate-200 bg-white text-slate-700"
+            >
+              <option value="">Any Status</option>
+              <option value="OPEN">Open</option>
+              <option value="CLOSING_SOON">Closing Soon (&le;7d)</option>
+              <option value="RECENTLY_PUBLISHED">Recently Published</option>
+              <option value="CORRIGENDUM_UPDATED">Corrigendum Updated</option>
+              <option value="CLOSED">Closed</option>
+              <option value="AWARDED">Awarded</option>
+            </select>
+
+            <input
+              type="number"
+              min={0}
+              placeholder="Min Budget (₹)"
+              value={minBudget}
+              onChange={(e) => setMinBudget(e.target.value)}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-700"
+            />
+
+            <input
+              type="number"
+              min={0}
+              placeholder="Max Budget (₹)"
+              value={maxBudget}
+              onChange={(e) => setMaxBudget(e.target.value)}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-slate-700"
+            />
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              aria-label="Sort Tenders"
+              className="h-8 px-2 rounded-lg border border-slate-200 bg-white text-slate-700"
+            >
+              <option value="deadline_asc">Deadline: Soonest</option>
+              <option value="budget_desc">Budget: Highest</option>
+              <option value="newest">Published: Newest</option>
+              <option value="deadline_desc">Deadline: Latest</option>
+            </select>
+
+            <label className="h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center gap-2 cursor-pointer text-slate-700 font-medium">
+              <input
+                type="checkbox"
+                checked={msmeOnly}
+                onChange={(e) => setMsmeOnly(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600"
+              />
+              <span>MSME Exempt</span>
+            </label>
+          </div>
+        )}
 
         {/* Results Header */}
         <div className="flex items-center justify-between text-xs font-medium text-slate-500 pt-0.5">
@@ -587,9 +748,15 @@ const [downloadingLocalTenderId, setDownloadingLocalTenderId] = useState<string 
               setSearch('');
               setSector('');
               setSelectedPortal('ALL');
+              setSelectedState('');
+              setSelectedStatus('');
+              setMinBudget('');
+              setMaxBudget('');
+              setMsmeOnly(false);
+              setSortBy('deadline_asc');
               setActiveOnly(true);
               setPage(1);
-              fetchTenders(1, pageSize, '', '', 'ALL', true);
+              fetchTenders(1, pageSize, '', '', 'ALL', true, '', '', '', '', false, 'deadline_asc');
             }}
           />
         </div>
@@ -618,7 +785,23 @@ const [downloadingLocalTenderId, setDownloadingLocalTenderId] = useState<string 
                       <span className="text-xs font-mono font-semibold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-md border border-blue-200">
                         {tender.tender_reference}
                       </span>
-                      {renderPortalBadge(tender.source_portal)}
+                      {renderPortalBadge(tender.origin_portal || tender.source_portal)}
+                      {tender.aggregator_source && tender.aggregator_source !== (tender.origin_portal || tender.source_portal) && (
+                        <span className="text-[10px] font-semibold text-purple-700 bg-purple-50 px-2 py-0.5 rounded border border-purple-200">
+                          via {tender.aggregator_source}
+                        </span>
+                      )}
+                      {tender.state && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-700 bg-slate-50 px-2 py-0.5 rounded border border-slate-200">
+                          <MapPin className="w-3 h-3 text-slate-400" />
+                          {tender.city ? `${tender.city}, ${tender.state}` : tender.state}
+                        </span>
+                      )}
+                      {tender.tender_status === 'CORRIGENDUM_UPDATED' && (
+                        <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
+                          Corrigendum
+                        </span>
+                      )}
                       {indexedDocs.length > 0 ? (
                         <span
                           data-testid={`badge-indexed-${tender.tender_reference}`}

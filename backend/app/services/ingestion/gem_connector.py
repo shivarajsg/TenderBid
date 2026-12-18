@@ -169,9 +169,12 @@ class GeMTenderConnector(BaseTenderConnector):
     def __init__(self, api_key: Optional[str] = None):
         settings = get_settings()
         self.api_key = api_key or settings.GEM_API_KEY
+        # Use browser HTML navigation Accept header by default so GET /all-bids
+        # receives the full HTML page rather than a WAF/TSPD JS challenge.
         self.headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
         }
         self.last_sync_checkpoint: Optional[str] = None
         self.last_crawl_metadata: Optional[Dict[str, Any]] = None
@@ -205,8 +208,13 @@ class GeMTenderConnector(BaseTenderConnector):
             async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=self.headers) as client:
                 resp = await client.get(self.official_url)
                 if resp.status_code < 400:
-                    status_info["online"] = True
-                    status_info["status"] = "ACTIVE"
+                    if self._is_tspd_challenge(resp.text):
+                        status_info["online"] = True
+                        status_info["status"] = "DEGRADED"
+                        status_info["blocker_details"] = "GeM returned TSPD security challenge"
+                    else:
+                        status_info["online"] = True
+                        status_info["status"] = "ACTIVE"
                 else:
                     status_info["status"] = "DEGRADED"
                     status_info["blocker_details"] = f"GeM returned HTTP {resp.status_code}"
@@ -286,6 +294,28 @@ class GeMTenderConnector(BaseTenderConnector):
 
         return default
 
+    @staticmethod
+    def _is_tspd_challenge(html_text: str) -> bool:
+        """Detect F5/TSPD JavaScript anti-bot challenge pages."""
+        if not html_text:
+            return False
+        has_tspd = 'window["bobcmn"]' in html_text or "window['bobcmn']" in html_text
+        return has_tspd and "csrf_bd_gem_nk" not in html_text
+
+    @staticmethod
+    def _extract_csrf_token(html_text: str) -> Optional[str]:
+        """Extract GeM CSRF token (csrf_bd_gem_nk) from the All Bids HTML page."""
+        patterns = (
+            r"['\"]csrf_bd_gem_nk['\"]\s*[:=]\s*['\"]([a-f0-9]+)['\"]",
+            r"csrf_bd_gem_nk['\"]\s*,\s*['\"]([a-f0-9]+)['\"]",
+            r"csrf_bd_gem_nk=([a-f0-9]+)",
+        )
+        for pattern in patterns:
+            match = re.search(pattern, html_text, re.IGNORECASE)
+            if match:
+                return match.group(1)
+        return None
+
     async def _fetch_live_gem_bids(
         self,
         limit: int = 50,
@@ -322,14 +352,26 @@ class GeMTenderConnector(BaseTenderConnector):
         async with httpx.AsyncClient(timeout=25.0, follow_redirects=True, headers=self.headers) as client:
             # Step 1: Request all-bids page to obtain CSRF token and session cookies
             init_resp = await client.get(self.official_url)
+            init_content_type = getattr(init_resp, "headers", {}).get("content-type", "unknown") if hasattr(init_resp, "headers") else "unknown"
+            logger.info(
+                "[GeM Connector] Initial page GET %s -> HTTP %s (Content-Type: %s)",
+                self.official_url,
+                init_resp.status_code,
+                init_content_type,
+            )
             if init_resp.status_code != 200:
                 raise RuntimeError(f"GeM initial page returned HTTP {init_resp.status_code}")
 
-            csrf_match = re.search(r"'csrf_bd_gem_nk':\s*'([a-f0-9]+)'", init_resp.text)
-            if not csrf_match:
+            if self._is_tspd_challenge(init_resp.text):
+                logger.error("[GeM Connector] Initial page returned F5/TSPD security challenge instead of All Bids HTML")
+                raise RuntimeError("GeM portal returned a security challenge (TSPD) instead of the All Bids page")
+
+            csrf_token = self._extract_csrf_token(init_resp.text)
+            if not csrf_token:
+                logger.error("[GeM Connector] CSRF extraction failed (token not found in initial HTML response)")
                 raise RuntimeError("Could not extract CSRF token from GeM portal page")
 
-            csrf_token = csrf_match.group(1)
+            logger.info("[GeM Connector] CSRF extraction succeeded (token length=%d)", len(csrf_token))
 
             # Step 2: Iterate across pages
             last_crawled_page = start_page - 1
@@ -361,6 +403,7 @@ class GeMTenderConnector(BaseTenderConnector):
                         "https://bidplus.gem.gov.in/all-bids-data",
                         data={"payload": json.dumps(postdata), "csrf_bd_gem_nk": csrf_token},
                         headers={
+                            "Accept": "application/json, text/javascript, */*; q=0.01",
                             "X-Requested-With": "XMLHttpRequest",
                             "Referer": self.official_url,
                             "Origin": "https://bidplus.gem.gov.in",
@@ -374,6 +417,14 @@ class GeMTenderConnector(BaseTenderConnector):
                         raise RuntimeError(f"GeM network error on page {page_num}: {str(req_err)}")
                     break
 
+                resp_content_type = getattr(resp, "headers", {}).get("content-type", "unknown") if hasattr(resp, "headers") else "unknown"
+                logger.info(
+                    "[GeM Connector] Data endpoint page %d -> HTTP %s (Content-Type: %s)",
+                    page_num,
+                    resp.status_code,
+                    resp_content_type,
+                )
+
                 if resp.status_code != 200:
                     logger.warning("[GeM Connector] Page %d returned HTTP %d", page_num, resp.status_code)
                     unretrieved_pages.append(page_num)
@@ -385,11 +436,18 @@ class GeMTenderConnector(BaseTenderConnector):
                 try:
                     payload = resp.json()
                 except Exception as json_err:
-                    logger.warning("[GeM Connector] Page %d response was not valid JSON", page_num)
+                    resp_text = getattr(resp, "text", "") or ""
+                    if self._is_tspd_challenge(resp_text):
+                        reason = "TSPD security challenge HTML returned instead of JSON"
+                    elif "<html" in resp_text.lower():
+                        reason = "HTML page returned instead of JSON"
+                    else:
+                        reason = f"Invalid JSON ({json_err})"
+                    logger.warning("[GeM Connector] Page %d response parse failed: %s", page_num, reason)
                     unretrieved_pages.append(page_num)
-                    errors_encountered.append(f"Page {page_num}: Invalid JSON")
+                    errors_encountered.append(f"Page {page_num}: {reason}")
                     if not records:
-                        raise RuntimeError(f"GeM page {page_num} returned non-JSON response")
+                        raise RuntimeError(f"GeM page {page_num} returned non-JSON response: {reason}")
                     break
 
                 resp_sub = payload.get("response", {}).get("response", {})
@@ -399,6 +457,13 @@ class GeMTenderConnector(BaseTenderConnector):
                     total_portal_pages = (total_portal_records + 9) // 10
 
                 docs = resp_sub.get("docs", [])
+                logger.info(
+                    "[GeM Connector] Page %d discovered %d docs (portal total=%d, total_pages=%d)",
+                    page_num,
+                    len(docs),
+                    total_portal_records,
+                    total_portal_pages,
+                )
                 if not docs:
                     logger.info("[GeM Connector] No documents returned on page %d; pagination reached end of results", page_num)
                     last_crawled_page = page_num
@@ -528,6 +593,16 @@ class GeMTenderConnector(BaseTenderConnector):
             "is_partial": not crawl_exhausted,
             "last_retrieved_at": now.isoformat(),
         }
+
+        logger.info(
+            "[GeM Connector] Live crawl completed: processed=%d unique tenders, pages=%d..%d (%d pages), failed_pages=%s, next_page=%d",
+            len(records),
+            start_page,
+            last_crawled_page,
+            pages_processed,
+            unretrieved_pages,
+            next_page,
+        )
 
         return records
 

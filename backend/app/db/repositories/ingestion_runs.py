@@ -1,10 +1,10 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.ingestion_run import IngestionRun
+from app.models.ingestion_run import IngestionRun, TenderSourceCheckpoint
 from app.models.tender import Tender
 
 
@@ -103,3 +103,114 @@ class IngestionRunRepository:
         stmt = select(Tender.source_portal, func.count(Tender.id)).group_by(Tender.source_portal)
         result = await self.session.execute(stmt)
         return {row[0]: row[1] for row in result.all()}
+
+    async def get_or_create_checkpoint(
+        self,
+        source_name: str,
+        source_type: str = "OFFICIAL",
+    ) -> TenderSourceCheckpoint:
+        """Fetch or initialize a persisted checkpoint & circuit-breaker record for a source."""
+        key = source_name.upper()
+        stmt = select(TenderSourceCheckpoint).where(TenderSourceCheckpoint.source_name == key)
+        res = await self.session.execute(stmt)
+        cp = res.scalar_one_or_none()
+        if cp is None:
+            cp = TenderSourceCheckpoint(
+                source_name=key,
+                source_type=source_type,
+                enabled=True,
+                consecutive_failures=0,
+            )
+            self.session.add(cp)
+            await self.session.commit()
+            await self.session.refresh(cp)
+        return cp
+
+    async def list_checkpoints(self) -> Dict[str, TenderSourceCheckpoint]:
+        """Return all persisted source checkpoints keyed by source_name."""
+        stmt = select(TenderSourceCheckpoint)
+        res = await self.session.execute(stmt)
+        return {cp.source_name: cp for cp in res.scalars().all()}
+
+    async def update_checkpoint(
+        self,
+        source_name: str,
+        *,
+        source_type: str = "OFFICIAL",
+        last_status: Optional[str] = None,
+        last_cursor: Optional[str] = None,
+        last_page: Optional[int] = None,
+        last_error: Optional[str] = None,
+        success: Optional[bool] = None,
+        circuit_threshold: int = 3,
+        circuit_cooldown_seconds: int = 900,
+        stats: Optional[Dict[str, Any]] = None,
+    ) -> TenderSourceCheckpoint:
+        """Update checkpoint cursor, timestamps, stats, and circuit breaker state."""
+        cp = await self.get_or_create_checkpoint(source_name, source_type=source_type)
+        now = datetime.now(timezone.utc)
+        cp.last_synced_at = now
+        if last_status is not None:
+            cp.last_status = last_status
+        if last_cursor is not None:
+            cp.last_cursor = last_cursor
+        if last_page is not None:
+            cp.last_page = last_page
+        if stats is not None:
+            cp.stats = stats
+
+        if success is True:
+            cp.last_success_at = now
+            cp.consecutive_failures = 0
+            cp.circuit_open_until = None
+            cp.last_error = None
+        elif success is False:
+            cp.consecutive_failures = (cp.consecutive_failures or 0) + 1
+            cp.last_error = last_error
+            if cp.consecutive_failures >= max(1, circuit_threshold):
+                cp.circuit_open_until = now + timedelta(seconds=circuit_cooldown_seconds)
+                cp.last_status = "CIRCUIT_OPEN"
+
+        await self.session.commit()
+        await self.session.refresh(cp)
+        return cp
+
+    async def set_source_enabled(
+        self,
+        source_name: str,
+        *,
+        source_type: str = "OFFICIAL",
+        enabled: Optional[bool] = None,
+        reset_circuit: bool = False,
+    ) -> TenderSourceCheckpoint:
+        """Enable/disable a portal source or manually reset its circuit breaker."""
+        cp = await self.get_or_create_checkpoint(source_name, source_type=source_type)
+        if enabled is not None:
+            cp.enabled = enabled
+        if reset_circuit:
+            cp.consecutive_failures = 0
+            cp.circuit_open_until = None
+            cp.last_error = None
+            if cp.last_status == "CIRCUIT_OPEN":
+                cp.last_status = "ACTIVE"
+        await self.session.commit()
+        await self.session.refresh(cp)
+        return cp
+
+    async def get_source_stats(self) -> Dict[str, Any]:
+        """Compute cross-portal and cross-state distribution metrics for dashboard analytics."""
+        total_res = await self.session.execute(select(func.count(Tender.id)))
+        total = int(total_res.scalar() or 0)
+
+        async def _group(col):
+            res = await self.session.execute(select(col, func.count(Tender.id)).group_by(col))
+            return {str(k): int(v) for k, v in res.all() if k is not None}
+
+        return {
+            "total_tenders": total,
+            "by_origin_portal": await _group(Tender.origin_portal),
+            "by_source_portal": await _group(Tender.source_portal),
+            "by_aggregator": await _group(Tender.aggregator_source),
+            "by_state": await _group(Tender.state),
+            "by_tender_status": await _group(Tender.tender_status),
+        }

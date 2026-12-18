@@ -81,11 +81,62 @@ class Tender(Base):
         index=True,
         nullable=True,
     )
+    origin_portal: Mapped[Optional[str]] = mapped_column(
+        String(50),
+        index=True,
+        nullable=True,  # Authoritative issuing portal (GEM, CPPP, KPPP, IREPS, GEPNIC, etc.)
+    )
+    aggregator_source: Mapped[Optional[str]] = mapped_column(
+        String(50),
+        index=True,
+        nullable=True,  # Aggregator if discovered via API (TENDERKART, TENDER_IMPULSE, APIFY)
+    )
+    state: Mapped[Optional[str]] = mapped_column(
+        String(100),
+        index=True,
+        nullable=True,
+    )
+    city: Mapped[Optional[str]] = mapped_column(
+        String(100),
+        index=True,
+        nullable=True,
+    )
+    department: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+    tender_type: Mapped[Optional[str]] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+    tender_status: Mapped[str] = mapped_column(
+        String(50),
+        default="OPEN",
+        server_default="OPEN",
+        index=True,
+        nullable=False,  # OPEN, CLOSING_SOON, CORRIGENDUM_UPDATED, CLOSED, AWARDED
+    )
     last_synced_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
     )
     ingestion_metadata: Mapped[Optional[dict]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
+    source_references: Mapped[Optional[list]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
+    corrigenda: Mapped[Optional[list]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
+    award_info: Mapped[Optional[dict]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
+    audit_trail: Mapped[Optional[list]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"),
         nullable=True,
     )

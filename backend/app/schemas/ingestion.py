@@ -40,12 +40,32 @@ class IngestionRunResponse(BaseModel):
 class IngestionPortalStatus(BaseModel):
     portal_name: str
     portal_title: str
-    status: str  # ACTIVE, MOCK_FALLBACK, BLOCKED, AUTH_REQUIRED
+    source_type: str = "OFFICIAL"  # OFFICIAL or AGGREGATOR
+    status: str  # ACTIVE, MOCK_FALLBACK, BLOCKED, BLOCKED_CAPTCHA, AUTH_REQUIRED, CIRCUIT_OPEN, DISABLED
+    enabled: bool = True
     official_url: str
     access_mode: str
     blocker_details: Optional[str] = None
     last_synced_at: Optional[datetime] = None
+    last_success_at: Optional[datetime] = None
+    consecutive_failures: int = 0
+    circuit_open_until: Optional[datetime] = None
     total_tenders_ingested: int = 0
+    stats: Optional[Dict[str, Any]] = None
+
+
+class SourceToggleRequest(BaseModel):
+    enabled: Optional[bool] = None
+    reset_circuit: bool = False
+
+
+class TenderSourceStatsResponse(BaseModel):
+    total_tenders: int
+    by_origin_portal: Dict[str, int] = {}
+    by_source_portal: Dict[str, int] = {}
+    by_aggregator: Dict[str, int] = {}
+    by_state: Dict[str, int] = {}
+    by_tender_status: Dict[str, int] = {}
 
 
 class IngestionStatusOverviewResponse(BaseModel):

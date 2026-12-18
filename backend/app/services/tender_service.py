@@ -78,6 +78,15 @@ class TenderService:
         search: Optional[str] = None,
         source_portal: Optional[str] = None,
         active_only: bool = True,
+        origin_portal: Optional[str] = None,
+        state: Optional[str] = None,
+        city: Optional[str] = None,
+        tender_status: Optional[str] = None,
+        tender_type: Optional[str] = None,
+        department: Optional[str] = None,
+        msme_only: Optional[bool] = None,
+        closing_within_days: Optional[int] = None,
+        sort_by: Optional[str] = None,
     ) -> Tuple[List[Tender], int]:
         """List tenders with query filters."""
         return await self.repository.list(
@@ -90,6 +99,15 @@ class TenderService:
             search=search,
             source_portal=source_portal,
             active_only=active_only,
+            origin_portal=origin_portal,
+            state=state,
+            city=city,
+            tender_status=tender_status,
+            tender_type=tender_type,
+            department=department,
+            msme_only=msme_only,
+            closing_within_days=closing_within_days,
+            sort_by=sort_by,
         )
 
     async def update_tender(self, tender_id: uuid.UUID, tender_in: TenderUpdate) -> Tender:

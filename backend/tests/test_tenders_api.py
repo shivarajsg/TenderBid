@@ -1,5 +1,6 @@
 import io
 import uuid
+from datetime import datetime, timedelta, timezone
 import pytest
 import pymupdf
 from httpx import AsyncClient
@@ -112,7 +113,7 @@ async def test_list_and_filter_tenders(client: AsyncClient, db_session: AsyncSes
             "issuing_authority": "Solar Energy Corp of India",
             "sector": "Renewable Energy",
             "estimated_budget_inr": 20000000.0,
-            "submission_deadline": "2026-12-01T15:00:00Z",
+            "submission_deadline": (datetime.now(timezone.utc) + timedelta(days=20)).isoformat(),
         },
         headers=admin_headers,
     )
@@ -125,7 +126,7 @@ async def test_list_and_filter_tenders(client: AsyncClient, db_session: AsyncSes
             "issuing_authority": "National Highways Authority",
             "sector": "Civil Construction",
             "estimated_budget_inr": 90000000.0,
-            "submission_deadline": "2026-12-15T15:00:00Z",
+            "submission_deadline": (datetime.now(timezone.utc) + timedelta(days=30)).isoformat(),
         },
         headers=admin_headers,
     )
@@ -278,7 +279,7 @@ async def test_tender_pagination_non_overlapping_pages_and_counts(client: AsyncC
                 "issuing_authority": "Ministry of Urban Development",
                 "sector": "Civic Works",
                 "estimated_budget_inr": float(1000000.0 * i),
-                "submission_deadline": f"2026-11-{10 + i:02d}T12:00:00Z",
+                "submission_deadline": (datetime.now(timezone.utc) + timedelta(days=10 + i)).isoformat(),
             },
             headers=admin_headers,
         )

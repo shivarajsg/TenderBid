@@ -69,7 +69,7 @@ async def analyze_tender_compliance(
     t_res = await session.execute(t_stmt)
     target_tender = t_res.scalar_one_or_none()
 
-    if target_tender and target_tender.source_portal in ("GEM", "CPPP", "APIFY", "TENDERKART") and not indexed_tender_docs:
+    if target_tender and target_tender.source_portal in ("GEM", "CPPP", "KPPP", "IREPS", "GEPNIC", "APIFY", "TENDERKART", "TENDER_IMPULSE") and not indexed_tender_docs:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(

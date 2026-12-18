@@ -7,6 +7,7 @@ import { documentsApi } from '../../api/documentsApi';
 import { complianceApi } from '../../api/complianceApi';
 import { CompanyResponse } from '../../types/company';
 import { ComplianceReportResponse } from '../../types/compliance';
+import { IngestionStatusOverviewResponse, TenderSourceStatsResponse } from '../../types/tender';
 import { LoadingSpinner } from '../../components/common/LoadingSpinner';
 import { Modal } from '../../components/common/Modal';
 import {
@@ -26,6 +27,10 @@ import {
   Cpu,
   Folder,
   Check,
+  Globe2,
+  RefreshCw,
+  MapPin,
+  Power,
 } from 'lucide-react';
 
 export const DashboardPage: React.FC = () => {
@@ -38,6 +43,10 @@ export const DashboardPage: React.FC = () => {
   const [recentReports, setRecentReports] = useState<ComplianceReportResponse[]>([]);
   const [eligibleCount, setEligibleCount] = useState<number>(0);
   const [guideModalOpen, setGuideModalOpen] = useState(false);
+  const [sourceStats, setSourceStats] = useState<TenderSourceStatsResponse | null>(null);
+  const [ingestionStatus, setIngestionStatus] = useState<IngestionStatusOverviewResponse | null>(null);
+  const [syncingPortal, setSyncingPortal] = useState<string | null>(null);
+  const [syncBanner, setSyncBanner] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -82,6 +91,22 @@ export const DashboardPage: React.FC = () => {
         } catch {
           // ignore
         }
+
+        // 5. Fetch multi-portal stats & connector health
+        try {
+          const [statsRes, ingRes] = await Promise.allSettled([
+            tendersApi.getSourceStats(),
+            tendersApi.getIngestionStatus(),
+          ]);
+          if (isMounted && statsRes.status === 'fulfilled') {
+            setSourceStats(statsRes.value);
+          }
+          if (isMounted && ingRes.status === 'fulfilled') {
+            setIngestionStatus(ingRes.value);
+          }
+        } catch {
+          // non-blocking
+        }
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -96,6 +121,45 @@ export const DashboardPage: React.FC = () => {
   if (loading) {
     return <LoadingSpinner message="Loading Tender Intelligence Dashboard..." />;
   }
+
+  const refreshPortalOverview = async () => {
+    try {
+      const [statsRes, ingRes] = await Promise.all([
+        tendersApi.getSourceStats(),
+        tendersApi.getIngestionStatus(),
+      ]);
+      setSourceStats(statsRes);
+      setIngestionStatus(ingRes);
+      setTenderCount(statsRes.total_tenders);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSyncSource = async (portalName: string) => {
+    setSyncingPortal(portalName);
+    setSyncBanner(null);
+    try {
+      const run = await tendersApi.triggerIngestionSync(portalName, 30, false);
+      setSyncBanner(
+        `Sync [${run.source_portal}]: ${run.status} — ${run.tenders_found} discovered, ${run.tenders_ingested} new, ${run.tenders_updated} updated.`
+      );
+      await refreshPortalOverview();
+    } catch (err) {
+      setSyncBanner(`Sync failed for ${portalName}: ${err instanceof Error ? err.message : 'Error'}`);
+    } finally {
+      setSyncingPortal(null);
+    }
+  };
+
+  const handleTogglePortal = async (portalName: string, currentEnabled: boolean) => {
+    try {
+      await tendersApi.toggleIngestionSource(portalName, { enabled: !currentEnabled, reset_circuit: true });
+      await refreshPortalOverview();
+    } catch {
+      // ignore
+    }
+  };
 
   // Display company name or default fallback
   const companyTitle = company
@@ -247,6 +311,169 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* 2B. INDIA-WIDE MULTI-PORTAL INTELLIGENCE & CONNECTOR HEALTH */}
+      {(sourceStats || ingestionStatus) && (
+        <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs p-3.5 sm:p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg bg-teal-50 border border-teal-100 text-teal-600 flex items-center justify-center">
+                <Globe2 className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">India-Wide Multi-Portal Tender Intelligence</h2>
+                <p className="text-[11px] text-slate-400">
+                  Live coverage across GeM, KPPP Karnataka, CPPP, State GePNIC, Railways &amp; Aggregators
+                </p>
+              </div>
+            </div>
+            {user?.role === 'ADMIN' && (
+              <button
+                type="button"
+                disabled={syncingPortal !== null}
+                onClick={() => handleSyncSource('ALL')}
+                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingPortal === 'ALL' ? 'animate-spin' : ''}`} />
+                <span>{syncingPortal === 'ALL' ? 'Syncing All...' : 'Sync All Portals'}</span>
+              </button>
+            )}
+          </div>
+
+          {syncBanner && (
+            <div className="px-3 py-2 rounded-lg bg-blue-50 border border-blue-200 text-xs text-blue-900 font-medium">
+              {syncBanner}
+            </div>
+          )}
+
+          {sourceStats && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="p-3 rounded-lg bg-slate-50/70 border border-slate-200/80 space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Tenders by Originating Portal
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.entries(sourceStats.by_origin_portal).length > 0 ? (
+                    Object.entries(sourceStats.by_origin_portal)
+                      .sort((a, b) => b[1] - a[1])
+                      .map(([portal, count]) => (
+                        <Link
+                          key={portal}
+                          to={`/tenders`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:border-blue-300"
+                        >
+                          <span>{portal}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 text-[10px] font-bold">
+                            {count}
+                          </span>
+                        </Link>
+                      ))
+                  ) : (
+                    <span className="text-xs text-slate-400">No portal distribution recorded yet.</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-slate-50/70 border border-slate-200/80 space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1">
+                  <MapPin className="w-3 h-3" /> State &amp; UT Coverage
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.entries(sourceStats.by_state).length > 0 ? (
+                    Object.entries(sourceStats.by_state)
+                      .sort((a, b) => b[1] - a[1])
+                      .slice(0, 8)
+                      .map(([st, count]) => (
+                        <span
+                          key={st}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-slate-200 text-xs text-slate-700"
+                        >
+                          <span className="font-medium">{st}</span>
+                          <span className="text-[10px] font-bold text-teal-700 bg-teal-50 px-1 rounded">{count}</span>
+                        </span>
+                      ))
+                  ) : (
+                    <span className="text-xs text-slate-400">All-India / National tenders ready; sync KPPP for Karnataka live tenders.</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {ingestionStatus && ingestionStatus.portals.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-100">
+                    <th className="pb-1.5">Source Connector</th>
+                    <th className="pb-1.5">Type</th>
+                    <th className="pb-1.5">Status</th>
+                    <th className="pb-1.5">Access / Notes</th>
+                    <th className="pb-1.5 text-right">Synced Tenders</th>
+                    {user?.role === 'ADMIN' && <th className="pb-1.5 text-right">Controls</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {ingestionStatus.portals.map((p) => {
+                    const st = (p.status || '').toUpperCase();
+                    const badgeCls =
+                      st === 'ACTIVE'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : st === 'BLOCKED_CAPTCHA' || st === 'CIRCUIT_OPEN' || st === 'BLOCKED'
+                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                        : st === 'AUTH_REQUIRED'
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-slate-100 text-slate-600 border-slate-200';
+                    return (
+                      <tr key={p.portal_name} className="hover:bg-slate-50/60">
+                        <td className="py-1.5 font-semibold text-slate-800">
+                          {p.portal_title}
+                        </td>
+                        <td className="py-1.5 text-[10px] font-mono text-slate-500">
+                          {p.source_type || 'OFFICIAL'}
+                        </td>
+                        <td className="py-1.5">
+                          <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${badgeCls}`}>
+                            {st.replace(/_/g, ' ')}
+                          </span>
+                        </td>
+                        <td className="py-1.5 text-[11px] text-slate-500 max-w-xs truncate" title={p.blocker_details || p.access_mode}>
+                          {p.blocker_details || p.access_mode}
+                        </td>
+                        <td className="py-1.5 text-right font-bold text-slate-800">
+                          {p.total_tenders_ingested}
+                        </td>
+                        {user?.role === 'ADMIN' && (
+                          <td className="py-1.5 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={syncingPortal !== null}
+                                onClick={() => handleSyncSource(p.portal_name)}
+                                className="px-2 py-0.5 rounded border border-slate-200 text-[11px] font-medium text-blue-700 hover:bg-blue-50 cursor-pointer"
+                              >
+                                {syncingPortal === p.portal_name ? '...' : 'Sync'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePortal(p.portal_name, p.enabled ?? true)}
+                                className="p-1 rounded border border-slate-200 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                                title={p.enabled === false ? 'Enable Source' : 'Pause Source'}
+                              >
+                                <Power className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 3. "HOW TENDERBID AI HELPS YOU" WORKFLOW STEPPER */}
       <div className="bg-white rounded-xl border border-slate-200/90 shadow-2xs p-3.5 sm:p-4 space-y-2.5">

@@ -336,3 +336,66 @@ async def test_gem_controlled_live_source_retrieval(db_session: AsyncSession):
         assert r.ingestion_metadata["is_fixture"] is False
         assert r.ingestion_metadata["data_source_mode"] == "LIVE_GEM_PORTAL"
 
+
+@pytest.mark.asyncio
+async def test_gem_connector_uses_html_accept_on_get_and_ajax_headers_on_post():
+    """Verify initial GET uses HTML Accept header and POST uses AJAX JSON headers."""
+    connector = GeMTenderConnector()
+    assert "text/html" in connector.headers["Accept"]
+
+    solr_data = _create_mock_gem_solr_page(1, 7000, doc_count=2)
+    captured_post_headers = {}
+
+    async def mock_post(url, data=None, headers=None):
+        captured_post_headers.update(headers or {})
+        return MagicMock(status_code=200, headers={"content-type": "text/html; charset=UTF-8"}, json=lambda: solr_data)
+
+    mock_get = MagicMock(
+        status_code=200,
+        headers={"content-type": "text/html; charset=UTF-8"},
+        text="fd.append('csrf_bd_gem_nk', '0123456789abcdef0123456789abcdef');",
+    )
+
+    with patch("httpx.AsyncClient.get", AsyncMock(return_value=mock_get)), \
+         patch("httpx.AsyncClient.post", AsyncMock(side_effect=mock_post)):
+        records = await connector.fetch_tenders(limit=2, mode="live")
+        assert len(records) == 2
+        assert captured_post_headers["X-Requested-With"] == "XMLHttpRequest"
+        assert "application/json" in captured_post_headers["Accept"]
+        assert captured_post_headers["Referer"] == "https://bidplus.gem.gov.in/all-bids"
+        assert captured_post_headers["Origin"] == "https://bidplus.gem.gov.in"
+
+
+@pytest.mark.asyncio
+async def test_gem_connector_detects_tspd_security_challenge():
+    """Verify TSPD anti-bot challenge page is explicitly detected and reported."""
+    connector = GeMTenderConnector()
+    tspd_html = '<!DOCTYPE html><html><head><script>window["bobcmn"] = "101110";</script></head></html>'
+    mock_get = MagicMock(status_code=200, headers={"content-type": "text/html"}, text=tspd_html)
+
+    with patch("httpx.AsyncClient.get", AsyncMock(return_value=mock_get)):
+        with pytest.raises(RuntimeError, match="TSPD"):
+            await connector.fetch_tenders(limit=5, mode="live")
+
+
+@pytest.mark.asyncio
+async def test_gem_connector_handles_html_response_when_json_expected():
+    """Verify HTML response on /all-bids-data raises a clear error when JSON is expected."""
+    connector = GeMTenderConnector()
+    mock_get = MagicMock(
+        status_code=200,
+        headers={"content-type": "text/html; charset=UTF-8"},
+        text="{'csrf_bd_gem_nk': 'abcdef0123456789abcdef0123456789'}",
+    )
+    mock_post = MagicMock(
+        status_code=200,
+        headers={"content-type": "text/html"},
+        text="<html><body>Service Unavailable</body></html>",
+        json=MagicMock(side_effect=ValueError("Expecting value")),
+    )
+
+    with patch("httpx.AsyncClient.get", AsyncMock(return_value=mock_get)), \
+         patch("httpx.AsyncClient.post", AsyncMock(return_value=mock_post)):
+        with pytest.raises(RuntimeError, match="HTML page returned instead of JSON"):
+            await connector.fetch_tenders(limit=5, mode="live")
+

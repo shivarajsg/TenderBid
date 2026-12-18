@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from langgraph.graph import StateGraph, START, END
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
 from app.models.company import Company
@@ -115,8 +116,20 @@ class ComplianceWorkflowOrchestrator:
             errors.append(f"Tender {tender_id} not found.")
             return {"errors": errors}
 
-        # 2. Fetch Company
-        c_stmt = select(Company).where(Company.id == company_id)
+        # 2. Fetch Company with structured capability relations (never exposing bank_details)
+        c_stmt = (
+            select(Company)
+            .options(
+                selectinload(Company.registrations),
+                selectinload(Company.financial_years),
+                selectinload(Company.products_services),
+                selectinload(Company.facilities),
+                selectinload(Company.company_certifications),
+                selectinload(Company.projects),
+                selectinload(Company.licenses),
+            )
+            .where(Company.id == company_id)
+        )
         c_res = await self.session.execute(c_stmt)
         company = c_res.scalar_one_or_none()
 
@@ -174,16 +187,115 @@ class ComplianceWorkflowOrchestrator:
         t_hash = hashlib.sha256(t_raw.encode("utf-8")).hexdigest()
         c_hash = hashlib.sha256(c_raw.encode("utf-8")).hexdigest()
 
+        fy_rows = getattr(company, "financial_years", []) or []
+        effective_turnovers = (
+            [
+                {
+                    "fiscal_year": fy.fiscal_year,
+                    "turnover_inr": fy.turnover_inr,
+                    "currency": fy.currency,
+                    "audit_status": fy.audit_status,
+                    "document_id": str(fy.document_id) if fy.document_id else None,
+                }
+                for fy in fy_rows
+            ]
+            if fy_rows
+            else (company.annual_turnover or [])
+        )
+
+        cert_rows = getattr(company, "company_certifications", []) or []
+        effective_certs = (
+            [
+                {
+                    "name": c.name,
+                    "certificate_number": c.certificate_number,
+                    "issuing_authority": c.issuing_authority,
+                    "valid_until": c.valid_until.isoformat() if c.valid_until else None,
+                    "status": c.status,
+                    "document_id": str(c.document_id) if c.document_id else None,
+                }
+                for c in cert_rows
+            ]
+            if cert_rows
+            else (company.certifications or [])
+        )
+
+        proj_rows = getattr(company, "projects", []) or []
+        effective_experience = (
+            [
+                {
+                    "project_title": p.project_title,
+                    "client_name": p.client_name,
+                    "contract_value_inr": p.contract_value_inr,
+                    "completion_date": p.completion_date.isoformat() if p.completion_date else None,
+                    "project_status": p.project_status,
+                    "industry": p.industry,
+                }
+                for p in proj_rows
+            ]
+            if proj_rows
+            else (company.work_experience or [])
+        )
+
         company_dict = {
             "id": company.id,
             "legal_name": company.legal_name,
             "registration_number": company.registration_number,
+            "udyam_number": getattr(company, "udyam_number", None),
+            "gstin_number": getattr(company, "gstin_number", None),
+            "pan_number": getattr(company, "pan_number", None),
+            "tan_number": getattr(company, "tan_number", None),
+            "cin_number": getattr(company, "cin_number", None),
             "business_type": company.business_type,
+            "entity_type": getattr(company, "entity_type", None),
             "sector": company.sector,
-            "annual_turnover": company.annual_turnover,
-            "work_experience": company.work_experience,
-            "certifications": company.certifications,
+            "secondary_industry": getattr(company, "secondary_industry", None),
+            "primary_business_activity": getattr(company, "primary_business_activity", None),
+            "employee_count": getattr(company, "employee_count", None),
+            "year_of_establishment": getattr(company, "year_of_establishment", None),
+            "operational_summary": getattr(company, "operational_summary", None),
+            "annual_turnover": effective_turnovers,
+            "work_experience": effective_experience,
+            "certifications": effective_certs,
             "incorporation_date": company.incorporation_date,
+            "registrations": [
+                {
+                    "registration_type": r.registration_type,
+                    "registration_number": r.registration_number,
+                    "status": r.status,
+                    "is_verified": r.is_verified,
+                    "document_id": str(r.document_id) if r.document_id else None,
+                }
+                for r in (getattr(company, "registrations", []) or [])
+            ],
+            "licenses": [
+                {
+                    "license_type": l.license_type,
+                    "license_name": l.license_name,
+                    "license_number": l.license_number,
+                    "status": l.status,
+                    "expiry_date": l.expiry_date.isoformat() if l.expiry_date else None,
+                    "document_id": str(l.document_id) if l.document_id else None,
+                }
+                for l in (getattr(company, "licenses", []) or [])
+            ],
+            "products_services": [
+                {
+                    "name": ps.name,
+                    "category": ps.category,
+                    "industry": ps.industry,
+                    "offering_type": ps.offering_type,
+                }
+                for ps in (getattr(company, "products_services", []) or [])
+            ],
+            "facilities": [
+                {
+                    "facility_type": fac.facility_type,
+                    "name": fac.name,
+                    "location": fac.location,
+                }
+                for fac in (getattr(company, "facilities", []) or [])
+            ],
         }
 
         tender_dict = {

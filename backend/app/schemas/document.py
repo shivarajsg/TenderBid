@@ -11,6 +11,10 @@ class DocumentCategory(str, Enum):
     CERTIFICATION = "CERTIFICATION"
     WORK_ORDER = "WORK_ORDER"
     TENDER_RFP = "TENDER_RFP"
+    COMPANY_REGISTRATION = "COMPANY_REGISTRATION"
+    LICENSE = "LICENSE"
+    BANK_SOLVENCY = "BANK_SOLVENCY"
+    OTHER = "OTHER"
 
 
 class VerificationStatus(str, Enum):

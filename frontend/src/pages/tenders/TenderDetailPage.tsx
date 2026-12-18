@@ -32,6 +32,9 @@ import {
   Sparkles,
   Database,
   Layers,
+  MapPin,
+  GitBranch,
+  Clock,
 } from 'lucide-react';
 
 export const TenderDetailPage: React.FC = () => {
@@ -263,9 +266,35 @@ export const TenderDetailPage: React.FC = () => {
           <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">
             {tender.sector}
           </span>
+          {tender.origin_portal && (
+            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-teal-50 text-teal-800 border border-teal-200">
+              Origin: {tender.origin_portal}
+            </span>
+          )}
+          {tender.aggregator_source && (
+            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-800 border border-purple-200">
+              via {tender.aggregator_source}
+            </span>
+          )}
+          {tender.state && (
+            <span className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">
+              <MapPin className="w-3 h-3" />
+              {tender.city ? `${tender.city}, ${tender.state}` : tender.state}
+            </span>
+          )}
+          {tender.tender_type && (
+            <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+              {tender.tender_type}
+            </span>
+          )}
           <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-            Status: {tender.processing_status}
+            Docs: {tender.processing_status}
           </span>
+          {tender.tender_status && (
+            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+              {tender.tender_status.replace(/_/g, ' ')}
+            </span>
+          )}
         </div>
 
         <h1 className="text-2xl font-bold text-slate-900">{tender.title}</h1>
@@ -274,6 +303,12 @@ export const TenderDetailPage: React.FC = () => {
           <Building className="w-4 h-4 text-slate-400" />
           <span>Issuing Authority: <strong className="text-slate-800">{tender.issuing_authority}</strong></span>
         </p>
+        {tender.department && tender.department !== tender.issuing_authority && (
+          <p className="text-xs text-slate-500 flex items-center gap-2">
+            <Layers className="w-3.5 h-3.5 text-slate-400" />
+            <span>Department: <strong className="text-slate-700">{tender.department}</strong></span>
+          </p>
+        )}
 
         {tender.official_portal_url && (
           <a
@@ -327,9 +362,57 @@ export const TenderDetailPage: React.FC = () => {
             <p className="font-bold text-slate-900 mt-0.5">
               {formatTenderDeadline(tender.submission_deadline)}
             </p>
+            {(() => {
+              const diffDays = Math.ceil((new Date(tender.submission_deadline).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+              if (diffDays < 0) return <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 mt-1"><Clock className="w-3 h-3" /> Closed</span>;
+              if (diffDays === 0) return <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 mt-1"><Clock className="w-3 h-3" /> Closing Today</span>;
+              return <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 mt-1"><Clock className="w-3 h-3" /> {diffDays} day(s) remaining</span>;
+            })()}
           </div>
         </div>
       </div>
+
+      {((tender.corrigenda && tender.corrigenda.length > 0) || (tender.source_references && tender.source_references.length > 1)) && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+          <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+            <GitBranch className="w-5 h-5 text-blue-600" />
+            Corrigenda &amp; Multi-Source Provenance
+          </h2>
+          {tender.corrigenda && tender.corrigenda.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-800">Published Corrigenda ({tender.corrigenda.length})</h3>
+              <div className="space-y-2">
+                {tender.corrigenda.map((c, idx) => (
+                  <div key={idx} className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs text-slate-800">
+                    <pre className="whitespace-pre-wrap font-sans">{typeof c === 'string' ? c : JSON.stringify(c, null, 2)}</pre>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {tender.source_references && tender.source_references.length > 0 && (
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Discovered Sources ({tender.source_references.length})</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {tender.source_references.map((ref, idx) => (
+                  <div key={idx} className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-semibold text-slate-800">{String(ref.source_portal || 'PORTAL')}</span>
+                      {Boolean(ref.origin_portal) && <span className="text-slate-500 ml-1.5">({String(ref.origin_portal)})</span>}
+                      <p className="text-[11px] text-slate-500 font-mono mt-0.5">{String(ref.source_tender_id || '')}</p>
+                    </div>
+                    {Boolean(ref.official_portal_url) && (
+                      <a href={String(ref.official_portal_url)} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline inline-flex items-center gap-1 shrink-0">
+                        Open <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Grounded Tender Q&A (Phase 9) */}
       <TenderQAPanel tenderId={tender.id} tenderTitle={tender.title} />
@@ -545,7 +628,7 @@ export const TenderDetailPage: React.FC = () => {
                         </span>
                         <span className="text-slate-300">•</span>
                         <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-mono text-[11px]">
-                          PDF Document
+                          {doc.mime_type === 'application/pdf' ? 'PDF Document' : (doc.original_filename.split('.').pop()?.toUpperCase() || 'Document')}
                         </span>
                         <span className="text-slate-300">•</span>
                         <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium text-[11px] flex items-center gap-1">
@@ -575,24 +658,26 @@ export const TenderDetailPage: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      icon={<Eye className="w-4 h-4" />}
-                      onClick={() => handleOpenPdfViewer(doc.id, doc.original_filename)}
-                      disabled={isFailed}
-                    >
-                      View PDF
-                    </Button>
+                    {doc.mime_type === 'application/pdf' && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        icon={<Eye className="w-4 h-4" />}
+                        onClick={() => handleOpenPdfViewer(doc.id, doc.original_filename)}
+                        disabled={isFailed}
+                      >
+                        View PDF
+                      </Button>
+                    )}
 
                     <Button
-                      variant="outline"
+                      variant={doc.mime_type === 'application/pdf' ? 'outline' : 'primary'}
                       size="sm"
                       isLoading={downloadingId === doc.id}
                       icon={<Download className="w-4 h-4" />}
                       onClick={() => handleDownload(doc.id, doc.original_filename)}
                     >
-                      Download PDF
+                      {doc.mime_type === 'application/pdf' ? 'Download PDF' : 'Download File'}
                     </Button>
                   </div>
                 </div>

@@ -1,5 +1,6 @@
 import os
 import uuid
+from datetime import date
 from typing import List, Optional
 from uuid import UUID
 from fastapi import UploadFile
@@ -142,6 +143,8 @@ class DocumentService:
         user: User,
         file: UploadFile,
         document_category: str = "FINANCIAL_AUDIT",
+        valid_from: Optional[date] = None,
+        valid_until: Optional[date] = None,
     ) -> DocumentResponse:
         """Physically upload, extract, chunk, and index an MSME company vault document."""
         company_id = await self._get_user_company_id(user)
@@ -166,6 +169,8 @@ class DocumentService:
             mime_type="application/pdf",
             file_size_bytes=file_size,
             sha256_hash=sha256_hash,
+            valid_from=valid_from,
+            valid_until=valid_until,
             processing_status="EXTRACTING",
             verification_status="UNVERIFIED",
         )

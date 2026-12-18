@@ -105,7 +105,7 @@ export const ComplianceAnalysisPage: React.FC = () => {
 
     setIsAnalyzing(true);
     setError(null);
-    setAnalysisStep('Validating tender documents and physical page bounds...');
+    setAnalysisStep('Validating tender documents and requirement scope...');
 
     const timer1 = setTimeout(() => {
       setAnalysisStep('Loading and normalizing extracted requirements across categories...');
@@ -300,7 +300,7 @@ export const ComplianceAnalysisPage: React.FC = () => {
                 Include Gemini AI Narrative & Evidence Explanations
               </span>
               <span className="block text-slate-500 mt-0.5">
-                Generates detailed rationale for each criterion, risk analysis, and links specific document citations (page numbers and quotations).
+                Generates concise point-wise rationale for each criterion, risk analysis, and links verified supporting document excerpts.
               </span>
             </label>
           </div>

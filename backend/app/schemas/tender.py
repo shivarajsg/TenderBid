@@ -51,10 +51,21 @@ class TenderBase(BaseModel):
     publication_date: Optional[datetime] = None
     submission_deadline: datetime
     official_portal_url: Optional[str] = Field(default=None, max_length=512)
-    source_portal: str = Field(default="MANUAL", max_length=50, examples=["MANUAL", "GEM", "CPPP", "OPEN_GOV", "TENDERKART"])
+    source_portal: str = Field(default="MANUAL", max_length=50, examples=["MANUAL", "GEM", "CPPP", "KPPP", "IREPS", "GEPNIC", "OPEN_GOV", "TENDERKART", "TENDER_IMPULSE"])
     source_tender_id: Optional[str] = Field(default=None, max_length=100)
+    origin_portal: Optional[str] = Field(default=None, max_length=50)
+    aggregator_source: Optional[str] = Field(default=None, max_length=50)
+    state: Optional[str] = Field(default=None, max_length=100)
+    city: Optional[str] = Field(default=None, max_length=100)
+    department: Optional[str] = Field(default=None, max_length=255)
+    tender_type: Optional[str] = Field(default=None, max_length=100)
+    tender_status: str = Field(default="OPEN", max_length=50)
     last_synced_at: Optional[datetime] = None
     ingestion_metadata: Optional[Dict[str, Any]] = None
+    source_references: Optional[List[Dict[str, Any]]] = None
+    corrigenda: Optional[List[Dict[str, Any]]] = None
+    award_info: Optional[Dict[str, Any]] = None
+    audit_trail: Optional[List[Dict[str, Any]]] = None
     structured_requirements: Optional[Dict[str, Any]] = None
 
 
@@ -74,8 +85,19 @@ class TenderUpdate(BaseModel):
     official_portal_url: Optional[str] = Field(default=None, max_length=512)
     source_portal: Optional[str] = Field(default=None, max_length=50)
     source_tender_id: Optional[str] = Field(default=None, max_length=100)
+    origin_portal: Optional[str] = Field(default=None, max_length=50)
+    aggregator_source: Optional[str] = Field(default=None, max_length=50)
+    state: Optional[str] = Field(default=None, max_length=100)
+    city: Optional[str] = Field(default=None, max_length=100)
+    department: Optional[str] = Field(default=None, max_length=255)
+    tender_type: Optional[str] = Field(default=None, max_length=100)
+    tender_status: Optional[str] = Field(default=None, max_length=50)
     last_synced_at: Optional[datetime] = None
     ingestion_metadata: Optional[Dict[str, Any]] = None
+    source_references: Optional[List[Dict[str, Any]]] = None
+    corrigenda: Optional[List[Dict[str, Any]]] = None
+    award_info: Optional[Dict[str, Any]] = None
+    audit_trail: Optional[List[Dict[str, Any]]] = None
     structured_requirements: Optional[Dict[str, Any]] = None
 
 

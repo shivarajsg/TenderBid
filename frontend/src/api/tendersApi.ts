@@ -8,6 +8,7 @@ import {
   TenderListResponse,
   TenderQAResponse,
   TenderResponse,
+  TenderSourceStatsResponse,
 } from '../types/tender';
 
 export interface TenderFilterParams {
@@ -20,6 +21,15 @@ export interface TenderFilterParams {
   max_budget?: number;
   source_portal?: string;
   active_only?: boolean;
+  origin_portal?: string;
+  state?: string;
+  city?: string;
+  tender_status?: string;
+  tender_type?: string;
+  department?: string;
+  msme_only?: boolean;
+  closing_within_days?: number;
+  sort_by?: string;
 }
 
 export const tendersApi = {
@@ -116,6 +126,19 @@ export const tendersApi = {
 
   getIngestionStatus: async (): Promise<IngestionStatusOverviewResponse> => {
     const res = await apiClient.get<IngestionStatusOverviewResponse>('/tenders/ingestion/status');
+    return res.data;
+  },
+
+  getSourceStats: async (): Promise<TenderSourceStatsResponse> => {
+    const res = await apiClient.get<TenderSourceStatsResponse>('/tenders/sources/stats');
+    return res.data;
+  },
+
+  toggleIngestionSource: async (
+    portalName: string,
+    payload: { enabled?: boolean; reset_circuit?: boolean }
+  ): Promise<{ source_name: string; enabled: boolean; last_status?: string }> => {
+    const res = await apiClient.patch(`/tenders/ingestion/sources/${portalName}`, payload);
     return res.data;
   },
 

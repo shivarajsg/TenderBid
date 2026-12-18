@@ -156,15 +156,98 @@ class Settings(BaseSettings):
         description="Date range preset for tender discovery",
     )
 
+    # Multi-Portal India Procurement Expansion (KPPP, IREPS, GePNIC, Tender Impulse)
+    KPPP_ENABLED: bool = Field(
+        default=True,
+        description="Enable Karnataka Public Procurement Portal (KPPP) live connector",
+    )
+    IREPS_ENABLED: bool = Field(
+        default=True,
+        description="Enable Indian Railways E-Procurement System (IREPS) connector",
+    )
+    GEPNIC_ENABLED: bool = Field(
+        default=True,
+        description="Enable GePNIC State/UT e-Procurement Network connector",
+    )
+    OPENGOV_API_KEY: Optional[str] = Field(
+        default=None,
+        description="Optional data.gov.in API key for Open Government Data procurement datasets",
+    )
+    TENDER_IMPULSE_ENABLED: bool = Field(
+        default=True,
+        description="Enable Tender Impulse Commercial Aggregator API connector",
+    )
+    TENDER_IMPULSE_API_KEY: Optional[str] = Field(
+        default=None,
+        description="Tender Impulse API Key (X-API-Key header)",
+    )
+    TENDER_IMPULSE_SECRET_TOKEN: Optional[str] = Field(
+        default=None,
+        description="Tender Impulse Secret Token (Authorization: Bearer header)",
+    )
+    TENDER_IMPULSE_BASE_URL: str = Field(
+        default="https://tenderimpulse.co.in/api/user",
+        description="Tender Impulse REST API base URL",
+    )
+    TENDER_IMPULSE_DOWNLOAD_DOCS: bool = Field(
+        default=False,
+        description="Enable automatic document attachment downloads via Tender Impulse API",
+    )
+    AUTO_FETCH_DOCUMENTS_ON_INGEST: bool = Field(
+        default=False,
+        description="Automatically download direct public tender attachments during ingestion runs",
+    )
+    INGESTION_RATE_LIMIT_DELAY_SECONDS: float = Field(
+        default=0.25,
+        description="Polite delay in seconds between remote portal HTTP requests",
+    )
+    INGESTION_CIRCUIT_BREAKER_THRESHOLD: int = Field(
+        default=3,
+        description="Consecutive failures before temporarily opening source circuit breaker",
+    )
+    INGESTION_CIRCUIT_BREAKER_COOLDOWN_SECONDS: int = Field(
+        default=900,
+        description="Cooldown duration in seconds for an open source circuit breaker",
+    )
+
     # Document Retrieval & SSRF Protection
     MAX_DOCUMENT_DOWNLOAD_BYTES: int = Field(
         default=50 * 1024 * 1024,
         description="Maximum allowed tender PDF download size in bytes (50 MB)",
     )
-    ALLOWED_DOCUMENT_DOMAINS: List[str] = Field(
-        default=["gov.in", "nic.in", "tenderkart.in", "apify.com"],
+    ALLOWED_DOCUMENT_DOMAINS: Union[str, List[str]] = Field(
+        default=[
+            "gov.in",
+            "nic.in",
+            "kppp.karnataka.gov.in",
+            "ireps.gov.in",
+            "eprocure.gov.in",
+            "etenders.gov.in",
+            "gepnic.gov.in",
+            "gem.gov.in",
+            "tenderkart.in",
+            "tenderimpulse.co.in",
+            "tenderimpulse.com",
+            "apify.com",
+        ],
         description="Allowed official domain suffixes for secure document retrieval",
     )
+
+    @field_validator("ALLOWED_DOCUMENT_DOMAINS", mode="before")
+    @classmethod
+    def assemble_allowed_domains(cls, v: Union[str, List[str]]) -> List[str]:
+        if isinstance(v, str):
+            stripped = v.strip()
+            if stripped.startswith("["):
+                import json
+                try:
+                    parsed = json.loads(stripped)
+                    if isinstance(parsed, list):
+                        return [str(d).strip() for d in parsed if str(d).strip()]
+                except Exception:
+                    pass
+            return [d.strip() for d in stripped.split(",") if d.strip()]
+        return v
 
     @field_validator("DATABASE_URL", mode="before")
     @classmethod

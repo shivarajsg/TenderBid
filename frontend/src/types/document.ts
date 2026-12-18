@@ -3,14 +3,22 @@ export type DocumentCategory =
   | 'TAX_RECORD'
   | 'CERTIFICATION'
   | 'WORK_ORDER'
-  | 'TENDER_RFP';
+  | 'TENDER_RFP'
+  | 'COMPANY_REGISTRATION'
+  | 'LICENSE'
+  | 'BANK_SOLVENCY'
+  | 'OTHER';
 
 export const DOCUMENT_CATEGORIES: { value: DocumentCategory; label: string }[] = [
-  { value: 'FINANCIAL_AUDIT', label: 'Financial Audit Report / Balance Sheet' },
-  { value: 'TAX_RECORD', label: 'Tax Record / GST Return' },
-  { value: 'CERTIFICATION', label: 'Corporate / MSME / ISO Certification' },
-  { value: 'WORK_ORDER', label: 'Past Work Order / Performance Certificate' },
+  { value: 'COMPANY_REGISTRATION', label: 'Company Registration / Incorporation / PAN / GST / Udyam' },
+  { value: 'FINANCIAL_AUDIT', label: 'Audited Balance Sheet / Financial Audit Report' },
+  { value: 'TAX_RECORD', label: 'Income Tax Return / GST Return' },
+  { value: 'BANK_SOLVENCY', label: 'Bank Statement / Solvency Certificate' },
+  { value: 'CERTIFICATION', label: 'Quality / ISO / CE / BIS Certification' },
+  { value: 'WORK_ORDER', label: 'Work Order / Project Completion Certificate' },
+  { value: 'LICENSE', label: 'Regulatory License / Permit' },
   { value: 'TENDER_RFP', label: 'Tender RFP / Document' },
+  { value: 'OTHER', label: 'Other Supporting Document' },
 ];
 
 export interface DocumentResponse {

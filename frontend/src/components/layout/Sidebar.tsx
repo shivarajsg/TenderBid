@@ -39,7 +39,7 @@ export const Sidebar: React.FC = () => {
     }`;
 
   return (
-    <aside className="w-64 shrink-0 bg-white border-r border-slate-200 sticky top-16 h-[calc(100vh-4rem)] overflow-y-auto flex flex-col p-4 z-20">
+    <aside className="w-64 shrink-0 bg-white border-r border-slate-200 sticky top-16 h-[calc(100vh-4rem)] overflow-y-auto flex flex-col p-4 z-20 print:hidden">
       <div className="space-y-6">
         <div>
           <p className="px-3 text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">

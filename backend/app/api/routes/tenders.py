@@ -32,7 +32,11 @@ from app.schemas.ingestion import (
     IngestionRunResponse,
     IngestionStatusOverviewResponse,
     IngestionTriggerRequest,
+    SourceToggleRequest,
+    TenderSourceStatsResponse,
 )
+from app.db.repositories.ingestion_runs import IngestionRunRepository
+from app.services.ingestion.source_registry import get_source_type
 from app.models.document import Document
 from app.models.document_chunk import DocumentChunkModel
 from app.services.compliance.requirement_extraction_service import RequirementExtractionService
@@ -72,8 +76,17 @@ async def list_tenders(
     max_budget: Optional[Decimal] = Query(None, ge=0, description="Maximum estimated budget (INR)"),
     deadline_after: Optional[datetime] = Query(None, description="Tenders closing after UTC datetime"),
     search: Optional[str] = Query(None, description="Text search in title, reference, or authority"),
-    source_portal: Optional[str] = Query(None, description="Filter by official source portal: GEM, CPPP, OPEN_GOV, TENDERKART, APIFY, MANUAL"),
+    source_portal: Optional[str] = Query(None, description="Filter by portal: GEM, KPPP, CPPP, GEPNIC, IREPS, OPEN_GOV, TENDERKART, TENDER_IMPULSE, APIFY, MANUAL"),
     active_only: bool = Query(True, description="Filter for active ongoing tenders whose deadline has not expired"),
+    origin_portal: Optional[str] = Query(None, description="Filter by authoritative originating portal"),
+    state: Optional[str] = Query(None, description="Filter by Indian State or Union Territory"),
+    city: Optional[str] = Query(None, description="Filter by City or District"),
+    tender_status: Optional[str] = Query(None, description="Filter by status: OPEN, CLOSING_SOON, RECENTLY_PUBLISHED, CORRIGENDUM_UPDATED, CLOSED, AWARDED"),
+    tender_type: Optional[str] = Query(None, description="Filter by tender type"),
+    department: Optional[str] = Query(None, description="Filter by issuing department or organization"),
+    msme_only: Optional[bool] = Query(None, description="Filter for tenders with stated MSME EMD exemption"),
+    closing_within_days: Optional[int] = Query(None, ge=1, le=365, description="Tenders closing within N days"),
+    sort_by: Optional[str] = Query(None, description="Sort order: deadline_asc, deadline_desc, budget_desc, newest"),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ):
@@ -92,6 +105,15 @@ async def list_tenders(
         search=search,
         source_portal=source_portal,
         active_only=active_only,
+        origin_portal=origin_portal,
+        state=state,
+        city=city,
+        tender_status=tender_status,
+        tender_type=tender_type,
+        department=department,
+        msme_only=msme_only,
+        closing_within_days=closing_within_days,
+        sort_by=sort_by,
     )
 
     # Compute 1-based page number and total pages
@@ -128,6 +150,49 @@ async def get_ingestion_status(
         scheduler_running=ingestion_scheduler.is_running,
         scheduler_interval_seconds=ingestion_scheduler.interval_seconds,
     )
+
+
+@router.get(
+    "/tenders/sources/stats",
+    response_model=TenderSourceStatsResponse,
+    summary="Get multi-portal and India state coverage distribution statistics",
+)
+async def get_tender_source_stats(
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """Return distribution of tenders across official portals, aggregators, states, and statuses."""
+    repo = IngestionRunRepository(session)
+    stats = await repo.get_source_stats()
+    return TenderSourceStatsResponse(**stats)
+
+
+@router.patch(
+    "/tenders/ingestion/sources/{portal_name}",
+    summary="Enable/disable a tender source or reset its circuit breaker (Admin only)",
+)
+async def toggle_ingestion_source(
+    portal_name: str,
+    body: SourceToggleRequest,
+    current_user: User = Depends(require_role([UserRole.ADMIN])),
+    session: AsyncSession = Depends(get_db),
+):
+    """Admin control to pause/resume a procurement source or clear an open circuit breaker."""
+    key = portal_name.upper()
+    repo = IngestionRunRepository(session)
+    cp = await repo.set_source_enabled(
+        key,
+        source_type=get_source_type(key),
+        enabled=body.enabled,
+        reset_circuit=body.reset_circuit,
+    )
+    return {
+        "source_name": cp.source_name,
+        "enabled": cp.enabled,
+        "last_status": cp.last_status,
+        "consecutive_failures": cp.consecutive_failures,
+        "circuit_open_until": cp.circuit_open_until,
+    }
 
 
 @router.post(
@@ -246,7 +311,7 @@ async def view_tender_document(
     return FileResponse(
         path=str(file_path),
         filename=doc.original_filename,
-        media_type="application/pdf",
+        media_type=doc.mime_type or "application/pdf",
         headers={"Content-Disposition": f'inline; filename="{doc.original_filename}"'},
     )
 
@@ -284,7 +349,7 @@ async def download_tender_document(
     return FileResponse(
         path=str(file_path),
         filename=doc.original_filename,
-        media_type="application/pdf",
+        media_type=doc.mime_type or "application/pdf",
     )
 
 

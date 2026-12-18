@@ -23,6 +23,16 @@ class RawTenderRecord:
     official_portal_url: Optional[str] = None
     structured_requirements: Optional[Dict[str, Any]] = None
     ingestion_metadata: Dict[str, Any] = field(default_factory=dict)
+    origin_portal: Optional[str] = None
+    aggregator_source: Optional[str] = None
+    state: Optional[str] = None
+    city: Optional[str] = None
+    department: Optional[str] = None
+    tender_type: Optional[str] = None
+    tender_status: str = "OPEN"
+    document_links: List[Dict[str, Any]] = field(default_factory=list)
+    corrigenda: List[Dict[str, Any]] = field(default_factory=list)
+    award_info: Optional[Dict[str, Any]] = None
 
 
 class BaseTenderConnector(abc.ABC):

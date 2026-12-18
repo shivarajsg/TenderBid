@@ -178,12 +178,16 @@ async def test_ingestion_api_flow(client: AsyncClient, admin_auth_headers: dict,
     assert res_status.status_code == 200
     status_data = res_status.json()
     assert "portals" in status_data
-    assert len(status_data["portals"]) == 5
+    assert len(status_data["portals"]) == 9
     portal_names = [p["portal_name"] for p in status_data["portals"]]
     assert "GEM" in portal_names
+    assert "KPPP" in portal_names
     assert "CPPP" in portal_names
+    assert "GEPNIC" in portal_names
+    assert "IREPS" in portal_names
     assert "OPEN_GOV" in portal_names
     assert "TENDERKART" in portal_names
+    assert "TENDER_IMPULSE" in portal_names
     assert "APIFY" in portal_names
 
     # 2. MSME user cannot trigger sync (RBAC guard)

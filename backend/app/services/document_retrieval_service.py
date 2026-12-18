@@ -58,11 +58,32 @@ DEFAULT_ALLOWED_DOMAINS = [
     ".nic.in",
     "gov.in",
     "nic.in",
+    "kppp.karnataka.gov.in",
+    "ireps.gov.in",
+    "eprocure.gov.in",
+    "etenders.gov.in",
+    "gepnic.gov.in",
+    "gem.gov.in",
     "tenderkart.in",
     ".tenderkart.in",
+    "tenderimpulse.co.in",
+    ".tenderimpulse.co.in",
+    "tenderimpulse.com",
+    ".tenderimpulse.com",
     "apify.com",
     ".apify.com",
 ]
+
+OFFICE_EXTENSION_MIME_MAP = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
+    ".zip": "application/zip",
+    ".csv": "text/csv",
+    ".txt": "text/plain",
+}
 
 
 def sanitize_fs_name(name: str, max_length: int = 100) -> str:
@@ -86,6 +107,7 @@ class DocumentRetrievalResult:
     file_size: int = 0
     total_pages: Optional[int] = None
     suggested_filename: Optional[str] = None
+    mime_type: str = "application/pdf"
     message: Optional[str] = None
     error_details: Optional[str] = None
 
@@ -216,7 +238,7 @@ class TenderDocumentRetrievalService:
 
         headers = {
             "User-Agent": "TenderBidComplianceBot/1.0 (+https://tenderbid.msme; MSME Procurement Assistant)",
-            "Accept": "application/pdf, text/html, application/xhtml+xml, */*",
+            "Accept": "application/pdf, application/vnd.openxmlformats-officedocument.wordprocessingml.document, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/msword, application/vnd.ms-excel, application/zip, text/html, */*",
         }
 
         client_to_use = self.custom_client
@@ -257,6 +279,48 @@ class TenderDocumentRetrievalService:
                 message="An unexpected error occurred during document retrieval.",
             )
 
+    @staticmethod
+    def _detect_supported_format(
+        raw_bytes: bytes, url: str, content_type: str, content_disp: str = ""
+    ) -> Tuple[Optional[str], str, Optional[str]]:
+        """
+        Inspect magic bytes, Content-Disposition filename, URL extension, and Content-Type.
+        Returns (classification_or_None, mime_type, filename_hint).
+        """
+        if raw_bytes.startswith(b"%PDF"):
+            return "PDF_DOCUMENT", "application/pdf", None
+
+        # Extract filename hint from Content-Disposition or URL
+        cd_match = re.search(r'filename\*?=(?:UTF-8\'\')?["\']?([^"\';\r\n]+)', content_disp or "", re.I)
+        hint_name = cd_match.group(1).strip() if cd_match else None
+        path_name = urllib.parse.urlparse(url).path.split("/")[-1].split("?")[0]
+        candidate_name = hint_name or path_name or ""
+        ext = "." + candidate_name.rsplit(".", 1)[-1].lower() if "." in candidate_name else ""
+
+        # OOXML / ZIP (PK\x03\x04)
+        if raw_bytes.startswith(b"PK\x03\x04"):
+            if ext == ".xlsx" or "spreadsheetml" in content_type:
+                return "OFFICE_DOCUMENT", OFFICE_EXTENSION_MIME_MAP[".xlsx"], candidate_name
+            if ext == ".docx" or "wordprocessingml" in content_type:
+                return "OFFICE_DOCUMENT", OFFICE_EXTENSION_MIME_MAP[".docx"], candidate_name
+            if ext == ".zip" or "zip" in content_type:
+                return "OFFICE_DOCUMENT", OFFICE_EXTENSION_MIME_MAP[".zip"], candidate_name
+            return "OFFICE_DOCUMENT", OFFICE_EXTENSION_MIME_MAP.get(ext, "application/zip"), candidate_name or None
+
+        # Legacy MS Office OLE2 Compound Binary (\xd0\xcf\x11\xe0) or RTF/HTML saved as .doc/.xls
+        if raw_bytes.startswith(b"\xd0\xcf\x11\xe0") or raw_bytes.lstrip().startswith(b"{\\rtf"):
+            resolved_ext = ext if ext in (".doc", ".xls") else (".xls" if "excel" in content_type else ".doc")
+            return "OFFICE_DOCUMENT", OFFICE_EXTENSION_MIME_MAP[resolved_ext], candidate_name or f"tender_attachment{resolved_ext}"
+
+        if ext in (".csv", ".txt") and ("text/" in content_type or "csv" in content_type or "octet-stream" in content_type):
+            return "OFFICE_DOCUMENT", OFFICE_EXTENSION_MIME_MAP[ext], candidate_name
+
+        # Legacy .doc/.xls HTML disguise
+        if ext in (".doc", ".xls") and b"<table" in raw_bytes[:2048].lower():
+            return "OFFICE_DOCUMENT", OFFICE_EXTENSION_MIME_MAP[ext], candidate_name
+
+        return None, content_type, candidate_name or None
+
     async def _execute_download_stream(
         self,
         client: httpx.AsyncClient,
@@ -264,11 +328,10 @@ class TenderDocumentRetrievalService:
         headers: Dict[str, str],
         max_bytes: int,
     ) -> DocumentRetrievalResult:
-        """Helper to stream response bytes and evaluate PDF vs HTML signature."""
+        """Helper to stream response bytes and evaluate PDF, Office, ZIP, vs HTML signature."""
         async with client.stream("GET", url, headers=headers) as response:
             status_code = response.status_code
 
-            # Access controls & HTTP errors
             if status_code in (401, 403):
                 return DocumentRetrievalResult(
                     url=url,
@@ -303,6 +366,7 @@ class TenderDocumentRetrievalService:
                 )
 
             content_type = response.headers.get("content-type", "").lower()
+            content_disp = response.headers.get("content-disposition", "")
 
             buffer = io.BytesIO()
             total_size = 0
@@ -322,7 +386,8 @@ class TenderDocumentRetrievalService:
                 if not initial_checked and buffer.tell() >= 2048:
                     initial_checked = True
                     preview = buffer.getvalue()
-                    if not preview.startswith(b"%PDF"):
+                    fmt_cls, _, _ = self._detect_supported_format(preview, url, content_type, content_disp)
+                    if not fmt_cls:
                         lower_preview = preview[:1024].lower()
                         if (
                             b"<html" in lower_preview
@@ -336,14 +401,13 @@ class TenderDocumentRetrievalService:
                                 message="URL points to an interactive official web portal page rather than a direct PDF file.",
                                 error_details="Source is an HTML bid notice page. Direct PDF download is not available at this link.",
                             )
-                        else:
-                            return DocumentRetrievalResult(
-                                url=url,
-                                classification="NON_PDF_RESOURCE",
-                                status="ERROR",
-                                error_details=f"Remote file signature is not PDF (Content-Type: {content_type}).",
-                                message="Remote resource is not a valid PDF document.",
-                            )
+                        return DocumentRetrievalResult(
+                            url=url,
+                            classification="NON_PDF_RESOURCE",
+                            status="ERROR",
+                            error_details=f"Remote file signature is not supported document format (Content-Type: {content_type}).",
+                            message="Remote resource is not a supported tender document.",
+                        )
 
             if total_size == 0:
                 return DocumentRetrievalResult(
@@ -354,73 +418,88 @@ class TenderDocumentRetrievalService:
                     message="No data returned from tender document source.",
                 )
 
-            pdf_bytes = buffer.getvalue()
+            file_bytes = buffer.getvalue()
+            fmt_cls, detected_mime, filename_hint = self._detect_supported_format(
+                file_bytes, url, content_type, content_disp
+            )
 
-            if not initial_checked:
-                if not pdf_bytes.startswith(b"%PDF"):
-                    lower_preview = pdf_bytes[:1024].lower()
-                    if (
-                        b"<html" in lower_preview
-                        or b"<!doctype html" in lower_preview
-                        or "text/html" in content_type
-                    ):
+            if not fmt_cls:
+                lower_preview = file_bytes[:1024].lower()
+                if (
+                    b"<html" in lower_preview
+                    or b"<!doctype html" in lower_preview
+                    or "text/html" in content_type
+                ):
+                    return DocumentRetrievalResult(
+                        url=url,
+                        classification="HTML_PORTAL_PAGE",
+                        status="HTML_PAGE",
+                        message="URL points to an interactive official web portal page rather than a direct PDF file.",
+                        error_details="Source is an HTML bid notice page. Direct PDF download is not available at this link.",
+                    )
+                return DocumentRetrievalResult(
+                    url=url,
+                    classification="NON_PDF_RESOURCE",
+                    status="ERROR",
+                    error_details=f"Remote file signature is not PDF (Content-Type: {content_type}).",
+                    message="Remote resource is not a valid PDF document.",
+                )
+
+            sha256 = hashlib.sha256(file_bytes).hexdigest()
+
+            if fmt_cls == "PDF_DOCUMENT":
+                try:
+                    doc = fitz.open(stream=file_bytes, filetype="pdf")
+                    total_pages = doc.page_count
+                    doc.close()
+                    if total_pages <= 0:
                         return DocumentRetrievalResult(
                             url=url,
-                            classification="HTML_PORTAL_PAGE",
-                            status="HTML_PAGE",
-                            message="URL points to an interactive official web portal page rather than a direct PDF file.",
-                            error_details="Source is an HTML bid notice page. Direct PDF download is not available at this link.",
-                        )
-                    else:
-                        return DocumentRetrievalResult(
-                            url=url,
-                            classification="NON_PDF_RESOURCE",
+                            classification="MALFORMED_PDF",
                             status="ERROR",
-                            error_details=f"Remote file signature is not PDF (Content-Type: {content_type}).",
-                            message="Remote resource is not a valid PDF document.",
+                            error_details="PDF file opened but contains 0 pages.",
+                            message="Corrupted or empty PDF file received from portal.",
                         )
-
-            # Structural PDF validation using PyMuPDF
-            try:
-                doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-                total_pages = doc.page_count
-                doc.close()
-                if total_pages <= 0:
+                except Exception as exc:
                     return DocumentRetrievalResult(
                         url=url,
                         classification="MALFORMED_PDF",
                         status="ERROR",
-                        error_details="PDF file opened but contains 0 pages.",
-                        message="Corrupted or empty PDF file received from portal.",
+                        error_details=f"PDF integrity validation failed: {exc}",
+                        message="File contains %PDF header but cannot be parsed by the PDF engine.",
                     )
-            except Exception as exc:
+
+                parsed_path = urllib.parse.urlparse(url).path
+                suggested_name = filename_hint or parsed_path.split("/")[-1].split("?")[0]
+                if not suggested_name or not suggested_name.lower().endswith(".pdf"):
+                    suggested_name = f"tender_document_{sha256[:8]}.pdf"
+
                 return DocumentRetrievalResult(
                     url=url,
-                    classification="MALFORMED_PDF",
-                    status="ERROR",
-                    error_details=f"PDF integrity validation failed: {exc}",
-                    message="File contains %PDF header but cannot be parsed by the PDF engine.",
+                    classification="PDF_DOCUMENT",
+                    status="DOWNLOADED",
+                    content=file_bytes,
+                    sha256_hash=sha256,
+                    file_size=len(file_bytes),
+                    total_pages=total_pages,
+                    suggested_filename=suggested_name,
+                    mime_type="application/pdf",
+                    message="PDF successfully retrieved and verified.",
                 )
 
-            # Deduplication hash
-            sha256 = hashlib.sha256(pdf_bytes).hexdigest()
-
-            # Derive suggested filename
-            parsed_path = urllib.parse.urlparse(url).path
-            suggested_name = parsed_path.split("/")[-1].split("?")[0]
-            if not suggested_name or not suggested_name.lower().endswith(".pdf"):
-                suggested_name = f"tender_document_{sha256[:8]}.pdf"
-
+            # Office / ZIP Document
+            suggested_name = filename_hint or f"tender_attachment_{sha256[:8]}"
             return DocumentRetrievalResult(
                 url=url,
-                classification="PDF_DOCUMENT",
+                classification="OFFICE_DOCUMENT",
                 status="DOWNLOADED",
-                content=pdf_bytes,
+                content=file_bytes,
                 sha256_hash=sha256,
-                file_size=len(pdf_bytes),
-                total_pages=total_pages,
+                file_size=len(file_bytes),
+                total_pages=1,
                 suggested_filename=suggested_name,
-                message="PDF successfully retrieved and verified.",
+                mime_type=detected_mime or "application/octet-stream",
+                message=f"Tender attachment '{suggested_name}' retrieved and verified.",
             )
 
     async def fetch_tender_documents(
@@ -459,6 +538,7 @@ class TenderDocumentRetrievalService:
                 )
 
             candidate_urls = self._extract_candidate_urls(tender)
+            url_hints = self._extract_url_hints(tender)
 
             if not candidate_urls:
                 return FetchTenderDocumentsResponse(
@@ -486,7 +566,7 @@ class TenderDocumentRetrievalService:
                 )
                 primary_classification = retrieval.classification
 
-                if retrieval.classification == "PDF_DOCUMENT" and retrieval.content:
+                if retrieval.classification in ("PDF_DOCUMENT", "OFFICE_DOCUMENT") and retrieval.content:
                     # Check deduplication by SHA-256
                     existing_doc = next(
                         (d for d in tender.documents if d.sha256_hash == retrieval.sha256_hash),
@@ -504,31 +584,40 @@ class TenderDocumentRetrievalService:
                         overall_message = f"Document '{existing_doc.original_filename}' is already verified and indexed."
                         continue
 
-                    # Determine sanitized directory and filename for this tender
                     raw_tender_ref = tender.tender_reference or tender.source_tender_id or str(tender.id)
                     tender_dir_name = sanitize_fs_name(raw_tender_ref, max_length=60)
                     raw_title = tender.title or "Tender_Document"
                     sanitized_title = sanitize_fs_name(raw_title, max_length=90)
-                    main_filename = f"{sanitized_title}.pdf"
+                    is_pdf = retrieval.classification == "PDF_DOCUMENT"
+                    hint_info = url_hints.get(url, {})
+                    hint_fn = hint_info.get("filename") or retrieval.suggested_filename or ""
+                    ext = ""
+                    if "." in hint_fn:
+                        ext = "." + hint_fn.rsplit(".", 1)[-1].lower()
+                    if not ext:
+                        ext = ".pdf" if is_pdf else ".bin"
+                    main_filename = f"{sanitized_title}{ext}"
 
-                    # Save verified PDF into downloads/<sanitized_tender_id>/<sanitized_bid_title>.pdf
+                    is_generic_name = (
+                        not hint_fn
+                        or hint_fn.startswith("tender_document_")
+                        or hint_fn.lower().startswith(("showbid", "showra", "download", "index"))
+                        or tender.source_portal == "GEM"
+                    )
+                    display_filename = main_filename if is_generic_name else hint_fn
+                    storage_filename = sanitize_fs_name(display_filename.rsplit(".", 1)[0], max_length=90) + ext
+
                     doc_id = uuid.uuid4()
                     saved_path, abs_path, file_size, sha256_hash = await self.storage.save_tender_download_file(
                         file_bytes=retrieval.content,
                         tender_dir_name=tender_dir_name,
-                        filename=main_filename,
-                        verify_pdf_header=True,
+                        filename=storage_filename,
+                        verify_pdf_header=is_pdf,
                     )
 
-                    # Preserve specific filename for non-generic non-GeM sources if available
-                    suggested = retrieval.suggested_filename or ""
-                    is_generic_name = (
-                        not suggested
-                        or suggested.startswith("tender_document_")
-                        or suggested.lower().startswith(("showbid", "showra", "download", "index"))
-                        or tender.source_portal == "GEM"
+                    doc_cat = "TENDER_SPECIFICATION" if "corrigend" not in (hint_info.get("document_type", "")).lower() and not is_pdf else (
+                        "TENDER_CORRIGENDUM" if "corrigend" in (hint_info.get("document_type", "")).lower() else "TENDER_NOTICE"
                     )
-                    display_filename = main_filename if is_generic_name else suggested
 
                     new_doc = Document(
                         id=doc_id,
@@ -536,10 +625,10 @@ class TenderDocumentRetrievalService:
                         company_id=None,
                         entity_type="TENDER",
                         uploaded_by=user.id if user else None,
-                        document_category="TENDER_NOTICE",
+                        document_category=doc_cat,
                         original_filename=display_filename,
                         storage_path=saved_path,
-                        mime_type="application/pdf",
+                        mime_type=retrieval.mime_type or ("application/pdf" if is_pdf else "application/octet-stream"),
                         file_size_bytes=file_size,
                         sha256_hash=sha256_hash,
                         processing_status="PENDING",
@@ -549,7 +638,7 @@ class TenderDocumentRetrievalService:
                     await self.session.commit()
                     await self.session.refresh(new_doc)
 
-                    # Trigger extraction, chunking, and ChromaDB vector indexing
+                    # Trigger extraction, chunking, and ChromaDB vector indexing (now supports PDF, DOCX, XLSX, DOC, XLS, ZIP!)
                     await self.tender_service.process_tender_documents(
                         tender_id=tender.id,
                         document_id=new_doc.id,
@@ -559,9 +648,10 @@ class TenderDocumentRetrievalService:
                     any_pdf_success = True
                     overall_message = f"Successfully downloaded, verified, and indexed '{new_doc.original_filename}'."
 
-                    # Discover and download embedded attachments (specifications, BOQs, ATCs)
-                    discovered_attachments = self._discover_pdf_attachments(
-                        retrieval.content, allow_test_hosts=allow_test_hosts
+                    # Discover and download embedded attachments if PDF
+                    discovered_attachments = (
+                        self._discover_pdf_attachments(retrieval.content, allow_test_hosts=allow_test_hosts)
+                        if is_pdf else []
                     )
                     for att_idx, (att_url, att_category) in enumerate(discovered_attachments[:5]):
                         try:
@@ -622,29 +712,35 @@ class TenderDocumentRetrievalService:
                             logger.warning("Failed to fetch discovered attachment %s: %s", att_url, att_err)
 
                 elif retrieval.classification == "HTML_PORTAL_PAGE":
-                    # Store notice in tender ingestion metadata
-                    metadata = dict(tender.ingestion_metadata or {})
-                    metadata["document_source_status"] = "HTML_PORTAL_PAGE"
-                    metadata["document_source_notice"] = (
-                        "Tender notice is published as an interactive official web portal page. "
-                        "Direct PDF download is not available on this endpoint. "
-                        "Use the official portal link to view bid documents."
-                    )
-                    metadata["document_source_url"] = url
-                    tender.ingestion_metadata = metadata
-                    await self.session.commit()
-                    overall_message = "The tender source is an official web portal page. Direct PDF is not published at this link."
+                    if not any_pdf_success:
+                        # Store notice in tender ingestion metadata only when no direct documents succeeded
+                        metadata = dict(tender.ingestion_metadata or {})
+                        metadata["document_source_status"] = "HTML_PORTAL_PAGE"
+                        metadata["document_source_notice"] = (
+                            "Tender notice is published as an interactive official web portal page. "
+                            "Direct PDF download is not available on this endpoint. "
+                            "Use the official portal link to view bid documents."
+                        )
+                        metadata["document_source_url"] = url
+                        tender.ingestion_metadata = metadata
+                        await self.session.commit()
+                        overall_message = "The tender source is an official web portal page. Direct PDF is not published at this link."
 
                 elif retrieval.classification == "RESTRICTED_ACCESS":
-                    metadata = dict(tender.ingestion_metadata or {})
-                    metadata["document_source_status"] = "RESTRICTED"
-                    metadata["document_source_notice"] = retrieval.error_details
-                    tender.ingestion_metadata = metadata
-                    await self.session.commit()
-                    overall_message = "Access to tender documents is restricted by portal access controls or authentication."
+                    if not any_pdf_success:
+                        metadata = dict(tender.ingestion_metadata or {})
+                        metadata["document_source_status"] = "RESTRICTED"
+                        metadata["document_source_notice"] = retrieval.error_details
+                        tender.ingestion_metadata = metadata
+                        await self.session.commit()
+                        overall_message = "Access to tender documents is restricted by portal access controls or authentication."
 
                 elif retrieval.classification in ("UNAVAILABLE", "MALFORMED_PDF", "OVERSIZED_DOWNLOAD"):
-                    overall_message = retrieval.message or retrieval.error_details or "Document could not be retrieved."
+                    if not any_pdf_success:
+                        overall_message = retrieval.message or retrieval.error_details or "Document could not be retrieved."
+
+            if any_pdf_success:
+                primary_classification = "PDF_DOCUMENT"
 
             # Re-fetch updated documents list
             docs_stmt = select(Document).where(Document.tender_id == tender.id).order_by(Document.created_at)
@@ -712,12 +808,32 @@ class TenderDocumentRetrievalService:
             logger.warning("Error scanning PDF for embedded links: %s", e)
         return discovered
 
+    def _extract_url_hints(self, tender: Tender) -> Dict[str, Dict[str, str]]:
+        """Collect suggested filename and document_type hints keyed by download URL."""
+        hints: Dict[str, Dict[str, str]] = {}
+        if tender.ingestion_metadata and isinstance(tender.ingestion_metadata, dict):
+            doc_links = tender.ingestion_metadata.get("document_links") or []
+            if isinstance(doc_links, list):
+                for item in doc_links:
+                    if isinstance(item, dict) and item.get("url"):
+                        hints[str(item["url"]).strip()] = {
+                            "filename": str(item.get("filename") or ""),
+                            "document_type": str(item.get("document_type") or "Tender Document"),
+                        }
+        return hints
+
     def _extract_candidate_urls(self, tender: Tender) -> List[str]:
-        """Collect potential document URLs from tender fields and ingestion payload."""
+        """Collect potential document URLs from tender fields, document_links, and ingestion payload."""
         urls: List[str] = []
         raw_payload = {}
         if tender.ingestion_metadata and isinstance(tender.ingestion_metadata, dict):
             raw_payload = tender.ingestion_metadata.get("raw_payload", {}) or {}
+            # 0. Structured direct document_links collected by portal connectors (e.g. KPPP, Tender Impulse)
+            doc_links = tender.ingestion_metadata.get("document_links") or []
+            if isinstance(doc_links, list):
+                for item in doc_links:
+                    if isinstance(item, dict) and item.get("url") and str(item["url"]).startswith("http"):
+                        urls.append(str(item["url"]).strip())
 
         # 1. Dedicated document URLs in raw payload
         for key in ("pdfUrl", "documentUrl", "bidDocumentUrl"):

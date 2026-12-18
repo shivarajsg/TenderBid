@@ -292,7 +292,10 @@ class DeterministicRuleEngine:
 
         matching_projects = []
         for p in work_experience_records:
-            domain = p.get("domain") or p.get("sector")
+            if str(p.get("project_status", "COMPLETED")).upper() == "ONGOING":
+                continue
+
+            domain = p.get("domain") or p.get("sector") or p.get("industry")
             if req.relevant_domain and domain:
                 if req.relevant_domain.lower() not in str(domain).lower():
                     continue
@@ -501,10 +504,42 @@ class DeterministicRuleEngine:
         )
 
     @staticmethod
+    def _find_profile_registration_note(
+        company_profile: Optional[Dict[str, Any]],
+        keyword_text: str,
+    ) -> Optional[str]:
+        """Identify user-entered registration/license numbers without treating them as verified certificates."""
+        if not company_profile:
+            return None
+        kw = keyword_text.lower()
+        if "gst" in kw and company_profile.get("gstin_number"):
+            return f"User-entered GSTIN in profile ({company_profile['gstin_number']}), pending uploaded GST certificate"
+        if "pan" in kw and company_profile.get("pan_number"):
+            return f"User-entered PAN in profile ({company_profile['pan_number']}), pending uploaded PAN card"
+        if ("udyam" in kw or "msme" in kw) and (
+            company_profile.get("udyam_number")
+            or "UDYAM" in str(company_profile.get("registration_number") or "").upper()
+        ):
+            num = company_profile.get("udyam_number") or company_profile.get("registration_number")
+            return f"User-entered Udyam number in profile ({num}), pending uploaded Udyam certificate"
+        for reg in company_profile.get("registrations") or []:
+            rtype = str(reg.get("registration_type", "")).lower()
+            rnum = reg.get("registration_number")
+            if rnum and any(tok in rtype for tok in kw.split()):
+                return f"User-entered {reg.get('registration_type')} number ({rnum}), pending uploaded certificate"
+        for lic in company_profile.get("licenses") or []:
+            lname = f"{lic.get('license_type', '')} {lic.get('license_name', '')}".lower()
+            lnum = lic.get("license_number")
+            if any(tok in lname for tok in kw.split() if len(tok) > 3):
+                return f"User-entered license '{lic.get('license_name')}' ({lnum or 'No number'}), pending uploaded license document"
+        return None
+
+    @staticmethod
     def evaluate_mandatory_document(
         req: MandatoryDocumentRequirement,
         vault_documents: List[Any],
         tender_source_info: Optional[str] = None,
+        company_profile: Optional[Dict[str, Any]] = None,
     ) -> RuleFinding:
         """Check if mandatory document exists in company vault."""
         req_id = f"CRIT_DOC_{abs(hash(req.document_name)) % 10000}"
@@ -523,13 +558,16 @@ class DeterministicRuleEngine:
         }
 
         if not vault_documents:
+            profile_note = DeterministicRuleEngine._find_profile_registration_note(
+                company_profile, req.document_name
+            )
             return RuleFinding(
                 requirement_id=req_id,
                 rule_type="MANDATORY_DOCUMENT",
                 requirement_description=f"Mandatory Document: {req.document_name}",
                 required_value=req_val,
                 observed_value={
-                    "applicable_company_info": "Document Vault is currently empty.",
+                    "applicable_company_info": profile_note or "Document Vault is currently empty.",
                     "company_evidence": "None (0 documents in vault)",
                     "comparison_evaluation": f"Expected: '{req.document_name}'. Vault has no documents uploaded.",
                     "evidence_gap": f"Missing mandatory document proof: '{req.document_name}'.",
@@ -577,13 +615,16 @@ class DeterministicRuleEngine:
                 reason=f"Required document '{req.document_name}' is uploaded in company vault as '{doc_fname}'.",
             )
         else:
+            profile_note = DeterministicRuleEngine._find_profile_registration_note(
+                company_profile, req.document_name
+            )
             return RuleFinding(
                 requirement_id=req_id,
                 rule_type="MANDATORY_DOCUMENT",
                 requirement_description=f"Mandatory Document: {req.document_name}",
                 required_value=req_val,
                 observed_value={
-                    "applicable_company_info": "Document is not present in Company Document Vault.",
+                    "applicable_company_info": profile_note or "Document is not present in Company Document Vault.",
                     "company_evidence": "None (No matching file in vault)",
                     "comparison_evaluation": f"Mandatory document '{req.document_name}' was not located among uploaded files.",
                     "evidence_gap": f"Missing document '{req.document_name}'.",
@@ -664,7 +705,12 @@ class DeterministicRuleEngine:
         """Evaluate EMD, bid security, and MSME exemption eligibility."""
         req_id = f"CRIT_COMM_{abs(hash(req.title)) % 10000}"
         amount = req.amount_inr or Decimal("0.00")
-        reg_number = str(company_profile.get("registration_number", ""))
+        reg_number = str(company_profile.get("udyam_number") or company_profile.get("registration_number") or "")
+        if not reg_number:
+            for r in company_profile.get("registrations") or []:
+                if "UDYAM" in str(r.get("registration_type", "")).upper() or "UDYAM" in str(r.get("registration_number", "")).upper():
+                    reg_number = str(r.get("registration_number") or "Udyam Registered")
+                    break
         business_type = str(company_profile.get("business_type", "")).upper()
         is_msme = "UDYAM" in reg_number.upper() or business_type in ["MICRO", "SMALL"]
 
@@ -797,6 +843,15 @@ class DeterministicRuleEngine:
                 tech_fname = getattr(doc, "original_filename", "")
                 break
 
+        offerings = [str(p.get("name", "")) for p in (company_profile.get("products_services") or []) if p.get("name")]
+        emp_count = company_profile.get("employee_count") or (company_profile.get("operational_summary") or {}).get("total_workforce")
+        capability_notes = [f"Company sector: {company_profile.get('sector') or 'General'}"]
+        if offerings:
+            capability_notes.append(f"Offerings: {', '.join(offerings[:3])}")
+        if emp_count is not None:
+            capability_notes.append(f"Workforce: {emp_count}")
+        capability_summary = ". ".join(capability_notes) + "."
+
         if has_tech_doc:
             return RuleFinding(
                 requirement_id=req_id,
@@ -804,7 +859,7 @@ class DeterministicRuleEngine:
                 requirement_description=f"Technical Compliance: {req.title}",
                 required_value=req_val,
                 observed_value={
-                    "applicable_company_info": f"Company sector: {company_profile.get('sector', 'N/A')}.",
+                    "applicable_company_info": capability_summary,
                     "company_evidence": f"Technical Datasheet: {tech_fname}",
                     "comparison_evaluation": f"Technical datasheet '{tech_fname}' available in vault covering: '{req.specification[:100]}...'",
                     "evidence_gap": "Review parameters to ensure 100% line-by-line compliance.",
@@ -822,7 +877,7 @@ class DeterministicRuleEngine:
                 requirement_description=f"Technical Compliance: {req.title}",
                 required_value=req_val,
                 observed_value={
-                    "applicable_company_info": f"Company operates in '{company_profile.get('sector', 'General')}' sector.",
+                    "applicable_company_info": capability_summary,
                     "company_evidence": "No technical datasheet uploaded in vault",
                     "comparison_evaluation": f"Requires technical proof for specification: '{req.specification}'.",
                     "evidence_gap": "Missing OEM datasheet, test certificate, or compliance matrix.",
@@ -855,35 +910,27 @@ class DeterministicRuleEngine:
             "registration_type": req.registration_type,
         }
 
-        reg_num = str(company_profile.get("registration_number", ""))
         has_legal_doc = False
         legal_fname = ""
+        vault_ids = {str(getattr(d, "id", "")) for d in (vault_documents or [])}
         for doc in (vault_documents or []):
             fname = getattr(doc, "original_filename", "").lower()
-            if any(k in fname for k in ["pan", "gst", "udyam", "tax", "legal", "affidavit", "blacklisting"]):
+            if any(k in fname for k in ["pan", "gst", "udyam", "tax", "legal", "affidavit", "blacklisting", "license"]):
                 has_legal_doc = True
                 legal_fname = getattr(doc, "original_filename", "")
                 break
 
-        if "UDYAM" in reg_type and "UDYAM" in reg_num.upper():
-            return RuleFinding(
-                requirement_id=req_id,
-                rule_type="LEGAL",
-                requirement_description=f"Statutory Registration: {req.title}",
-                required_value=req_val,
-                observed_value={
-                    "applicable_company_info": f"Udyam registration verified: {reg_num}.",
-                    "company_evidence": "Company Profile Registration Data",
-                    "comparison_evaluation": "Verified Udyam registration matches statutory MSME requirement.",
-                    "evidence_gap": "None - Active Udyam registration verified.",
-                    "risk_and_consequence": "No statutory compliance risk.",
-                    "recommended_action": "Attach copy of Udyam certificate with bid documents.",
-                },
-                status="PASS",
-                is_mandatory=req.is_mandatory,
-                reason=f"Valid statutory registration ({reg_num}) recorded in company profile.",
-            )
-        elif has_legal_doc:
+        # Also check structured registrations/licenses backed by an uploaded vault document
+        if not has_legal_doc:
+            for item in list(company_profile.get("registrations") or []) + list(company_profile.get("licenses") or []):
+                doc_id = str(item.get("document_id") or "")
+                item_label = f"{item.get('registration_type', '')} {item.get('license_type', '')} {item.get('license_name', '')}".upper()
+                if doc_id and doc_id in vault_ids and any(tok in item_label for tok in reg_type.split()):
+                    has_legal_doc = True
+                    legal_fname = f"Linked Vault Document ({item.get('registration_number') or item.get('license_number') or doc_id})"
+                    break
+
+        if has_legal_doc:
             return RuleFinding(
                 requirement_id=req_id,
                 rule_type="LEGAL",
@@ -892,33 +939,41 @@ class DeterministicRuleEngine:
                 observed_value={
                     "applicable_company_info": f"Statutory document present in vault: {legal_fname}.",
                     "company_evidence": f"Vault File: {legal_fname}",
-                    "comparison_evaluation": f"Document '{legal_fname}' verified for {req.title}.",
+                    "comparison_evaluation": f"Document '{legal_fname}' found for {req.title}.",
                     "evidence_gap": "None - Supporting legal document present.",
                     "risk_and_consequence": "No legal non-compliance risk.",
                     "recommended_action": f"Include '{legal_fname}' in statutory annexures pack.",
                 },
                 status="PASS",
                 is_mandatory=req.is_mandatory,
-                reason=f"Statutory documentation for '{req.title}' verified in Document Vault as '{legal_fname}'.",
+                reason=f"Statutory documentation for '{req.title}' found in Document Vault as '{legal_fname}'.",
             )
-        else:
-            return RuleFinding(
-                requirement_id=req_id,
-                rule_type="LEGAL",
-                requirement_description=f"Statutory Requirement: {req.title}",
-                required_value=req_val,
-                observed_value={
-                    "applicable_company_info": "Statutory document or declaration not uploaded.",
-                    "company_evidence": "None (No matching legal proof in vault)",
-                    "comparison_evaluation": f"Required: {req.title}. No matching record or file found.",
-                    "evidence_gap": f"Missing official certificate or notarized affidavit for {req.title}.",
-                    "risk_and_consequence": "Rejection during statutory scrutiny if mandatory.",
-                    "recommended_action": f"Upload verified certificate or affidavit for {req.title} to Document Vault.",
-                },
-                status="MISSING_EVIDENCE",
-                is_mandatory=req.is_mandatory,
-                reason=f"Mandatory statutory document/registration for '{req.title}' is missing from company records.",
-            )
+
+        # Do NOT treat a user-entered registration number alone as a substitute for the required certificate
+        profile_note = DeterministicRuleEngine._find_profile_registration_note(
+            company_profile, f"{req.title} {reg_type}"
+        )
+        return RuleFinding(
+            requirement_id=req_id,
+            rule_type="LEGAL",
+            requirement_description=f"Statutory Requirement: {req.title}",
+            required_value=req_val,
+            observed_value={
+                "applicable_company_info": profile_note or "Statutory document or declaration not uploaded.",
+                "company_evidence": "User-entered number only (no verified certificate in vault)" if profile_note else "None (No matching legal proof in vault)",
+                "comparison_evaluation": f"Required: {req.title}. Verified certificate document is missing from Document Vault.",
+                "evidence_gap": f"Missing official certificate or notarized affidavit for {req.title}.",
+                "risk_and_consequence": "Rejection during statutory scrutiny if mandatory.",
+                "recommended_action": f"Upload verified certificate or affidavit for {req.title} to Document Vault.",
+            },
+            status="MISSING_EVIDENCE",
+            is_mandatory=req.is_mandatory,
+            reason=(
+                f"{profile_note}; verified certificate upload is still required."
+                if profile_note
+                else f"Mandatory statutory document/registration for '{req.title}' is missing from company records."
+            ),
+        )
 
     @staticmethod
     def evaluate_submission(
@@ -1022,7 +1077,7 @@ class DeterministicRuleEngine:
         # 4. Mandatory documents
         for doc_req in requirements.mandatory_documents:
             findings.append(self.evaluate_mandatory_document(
-                doc_req, docs, src_map.get(f"doc_{doc_req.document_name}")
+                doc_req, docs, src_map.get(f"doc_{doc_req.document_name}"), company_profile
             ))
 
         # 5. Deadline

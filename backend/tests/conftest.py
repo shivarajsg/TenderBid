@@ -26,6 +26,7 @@ from app.models import (  # noqa: F401
     BidApplication,
     Notification,
     IngestionRun,
+    TenderSourceCheckpoint,
 )
 
 # In-memory SQLite async engine for isolated test runs
@@ -59,6 +60,8 @@ def isolate_external_provider_tokens_for_tests(monkeypatch):
     settings = get_settings()
     monkeypatch.setattr(settings, "APIFY_API_TOKEN", None)
     monkeypatch.setattr(settings, "TENDERKART_API_KEY", None)
+    monkeypatch.setattr(settings, "TENDER_IMPULSE_API_KEY", None)
+    monkeypatch.setattr(settings, "TENDER_IMPULSE_SECRET_TOKEN", None)
 
 
 @pytest_asyncio.fixture(scope="function")

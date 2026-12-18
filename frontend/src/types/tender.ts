@@ -42,8 +42,19 @@ export interface TenderBase {
   official_portal_url?: string | null;
   source_portal?: string | null;
   source_tender_id?: string | null;
+  origin_portal?: string | null;
+  aggregator_source?: string | null;
+  state?: string | null;
+  city?: string | null;
+  department?: string | null;
+  tender_type?: string | null;
+  tender_status?: string | null;
   last_synced_at?: string | null;
   ingestion_metadata?: Record<string, unknown> | null;
+  source_references?: Array<Record<string, unknown>> | null;
+  corrigenda?: Array<Record<string, unknown>> | null;
+  award_info?: Record<string, unknown> | null;
+  audit_trail?: Array<Record<string, unknown>> | null;
   structured_requirements?: Record<string, unknown> | null;
 }
 
@@ -135,12 +146,27 @@ export interface TenderProcessingStatusResponse {
 export interface IngestionPortalStatus {
   portal_name: string;
   portal_title: string;
+  source_type?: string;
   status: string;
+  enabled?: boolean;
   official_url: string;
   access_mode: string;
   blocker_details?: string | null;
   last_synced_at?: string | null;
+  last_success_at?: string | null;
+  consecutive_failures?: number;
+  circuit_open_until?: string | null;
   total_tenders_ingested: number;
+  stats?: Record<string, unknown> | null;
+}
+
+export interface TenderSourceStatsResponse {
+  total_tenders: number;
+  by_origin_portal: Record<string, number>;
+  by_source_portal: Record<string, number>;
+  by_aggregator: Record<string, number>;
+  by_state: Record<string, number>;
+  by_tender_status: Record<string, number>;
 }
 
 export interface IngestionRunResponse {

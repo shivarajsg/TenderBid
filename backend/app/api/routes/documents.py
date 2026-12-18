@@ -1,3 +1,4 @@
+from datetime import date
 from typing import List, Optional
 from uuid import UUID
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
@@ -129,6 +130,8 @@ async def delete_vault_document(
 async def upload_vault_document_file(
     file: UploadFile = File(...),
     document_category: str = Form("FINANCIAL_AUDIT"),
+    valid_from: Optional[date] = Form(None),
+    valid_until: Optional[date] = Form(None),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ):
@@ -139,6 +142,8 @@ async def upload_vault_document_file(
             user=current_user,
             file=file,
             document_category=document_category,
+            valid_from=valid_from,
+            valid_until=valid_until,
         )
         return ResponseEnvelope(
             success=True,

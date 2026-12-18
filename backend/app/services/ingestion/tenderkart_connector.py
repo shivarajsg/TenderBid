@@ -29,6 +29,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.services.ingestion.base_connector import BaseTenderConnector, RawTenderRecord
+from app.services.ingestion.source_registry import normalize_indian_state
 
 logger = logging.getLogger(__name__)
 
@@ -571,6 +572,19 @@ class TenderKartConnector(BaseTenderConnector):
 
         structured_reqs = item.get("requirements") or item.get("structured_requirements")
 
+        tk_status_raw = str(item.get("status") or "ACTIVE").upper()
+        tender_status = "AWARDED" if "AWARD" in tk_status_raw else ("CLOSED" if tk_status_raw in ("CANCELLED", "CLOSED") else "OPEN")
+        doc_ids = item.get("document_ids") or []
+        doc_links = [
+            {
+                "document_id": str(did),
+                "filename": f"tenderkart_{tender_uuid[:8]}_{did}.pdf",
+                "url": f"{self.base_url}/documents/{did}",
+                "document_type": "NIT / Attachment",
+            }
+            for did in doc_ids
+        ] if self.api_key else []
+
         return RawTenderRecord(
             tender_reference=tender_ref,
             title=item.get("title", "Government Procurement Opportunity"),
@@ -586,6 +600,16 @@ class TenderKartConnector(BaseTenderConnector):
             official_portal_url=official_url,
             structured_requirements=structured_reqs,
             ingestion_metadata=ingestion_metadata,
+            origin_portal=portal_slug,
+            aggregator_source="TENDERKART",
+            state=normalize_indian_state(state_str),
+            city=city_str,
+            department=item.get("department"),
+            tender_type=item.get("tender_type"),
+            tender_status=tender_status,
+            document_links=doc_links,
+            corrigenda=item.get("corrigenda") or [],
+            award_info=item.get("award_info"),
         )
 
     async def fetch_tenders(
